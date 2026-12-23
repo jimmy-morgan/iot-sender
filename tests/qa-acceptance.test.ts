@@ -1,17 +1,26 @@
-import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { run } from '../src/cli.js';
-
-const samples: { name: string; payload: unknown }[] = JSON.parse(
-  readFileSync(new URL('../data/sample-tive-payloads.json', import.meta.url), 'utf8'),
-).payloads;
+import { buildApp } from '../src/app.js';
+import { loadConfig } from '../src/config.js';
+import { FORM_DEFAULTS } from '../src/mock-tive.js';
 
 type Reply = (res: ServerResponse) => void;
+interface SentPayload {
+  DeviceId?: unknown;
+  DeviceName?: unknown;
+  EntryTimeEpoch: number;
+  Temperature?: { Celsius?: number | null } | null;
+  Humidity?: unknown;
+  Battery?: unknown;
+  Location?: unknown;
+}
+type Received = { url?: string; headers: IncomingMessage['headers']; body: SentPayload };
 
+const API_KEY = 'qa-sender-form-key';
 let server: Server | undefined;
-const received: { url?: string; headers: IncomingMessage['headers']; body: unknown }[] = [];
+let app: Awaited<ReturnType<typeof buildApp>> | undefined;
+const received: Received[] = [];
 
 async function api(replyFor: (index: number) => Reply): Promise<string> {
   server = createServer((req, res) => {
@@ -33,64 +42,151 @@ const json =
     res.end(JSON.stringify(body));
   };
 
-async function runCli(url: string) {
-  const out: string[] = [];
-  const err: string[] = [];
-  const code = await run({
-    argv: [],
-    env: { API_URL: url, TIVE_API_KEY: 'qa-sender-key', REQUEST_TIMEOUT_MS: '300' },
-    out: (line) => out.push(line),
-    err: (line) => err.push(line),
+async function sender(apiUrl: string, timeoutMs = 2000) {
+  const config = loadConfig({
+    HOST: '127.0.0.1',
+    PORT: '3001',
+    API_URL: apiUrl,
+    TIVE_API_KEY: API_KEY,
+    REQUEST_TIMEOUT_MS: String(timeoutMs),
   });
-  return { code, out: out.join('\n'), err: err.join('\n') };
+  app = await buildApp(config);
+  return app;
+}
+
+function form(overrides: Record<string, string> = {}): string {
+  const defaults = Object.fromEntries(Object.entries(FORM_DEFAULTS).map(([key, value]) => [key, String(value ?? '')]));
+  return new URLSearchParams({ ...defaults, ...overrides }).toString();
+}
+
+function submit(overrides: Record<string, string> = {}) {
+  return app!.inject({
+    method: 'POST',
+    url: '/send',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    payload: form(overrides),
+  });
 }
 
 afterEach(async () => {
   received.length = 0;
+  await app?.close();
+  app = undefined;
   server?.closeAllConnections();
   await new Promise((resolve) => server?.close(resolve) ?? resolve(undefined));
   server = undefined;
 });
 
-describe('mock Tive sender acceptance', () => {
-  it('TC-21: posts every inner sample payload with the API key and exits 0 when all are accepted', async () => {
+describe('mock Tive sender web form acceptance', () => {
+  it('TC-21: the public form shows the defaults and a submit sends one generated Tive reading with the key', async () => {
     const url = await api((index) => json(202, { status: 'accepted', job_id: `tive-qa-${index}` }));
-    const result = await runCli(url);
+    await sender(url);
 
-    expect(result.code).toBe(0);
-    expect(received).toHaveLength(samples.length);
-    received.forEach((request, index) => {
-      expect(request.url).toBe('/api/webhook/tive');
-      expect(request.headers['x-api-key']).toBe('qa-sender-key');
-      expect(request.headers['content-type']).toBe('application/json');
-      expect(request.body).toEqual(samples[index]!.payload);
+    const page = await app!.inject({ method: 'GET', url: '/' });
+    expect(page.statusCode).toBe(200);
+    expect(page.headers['content-type']).toContain('text/html');
+    for (const value of ['863257063350583', 'A571992', '40.810562', '-73.879285']) {
+      expect(page.body).toContain(value);
+    }
+    expect(page.body).not.toContain(API_KEY);
+
+    const before = Date.now();
+    const response = await submit();
+    const after = Date.now();
+
+    expect(received).toHaveLength(1);
+    const [request] = received;
+    expect(request!.url).toBe('/api/webhook/tive');
+    expect(request!.headers['x-api-key']).toBe(API_KEY);
+    expect(request!.headers['content-type']).toContain('application/json');
+    expect(request!.body).toMatchObject({
+      DeviceId: '863257063350583',
+      DeviceName: 'A571992',
+      Temperature: { Celsius: 5 },
+      Humidity: { Percentage: 38.7 },
+      Battery: { Percentage: 65 },
+      Location: { Latitude: 40.810562, Longitude: -73.879285 },
     });
-    expect(result.out).toContain(`[${samples.length}/${samples.length}] accepted 202 tive-qa-${samples.length - 1}`);
-    expect(result.out).toContain(`Succeeded: ${samples.length}   Rejected: 0   Rate-limited: 0   Failed: 0`);
-    expect(result.out).not.toContain('qa-sender-key');
+    expect(request!.body.EntryTimeEpoch).toBeGreaterThanOrEqual(before);
+    expect(request!.body.EntryTimeEpoch).toBeLessThanOrEqual(after);
+
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toContain('accepted');
+    expect(response.body).toContain('202');
+    expect(response.body).toContain('tive-qa-0');
+    expect(response.body).toContain(String(request!.body.EntryTimeEpoch));
+    expect(response.body).not.toContain(API_KEY);
   });
 
-  it('TC-22: keeps sending after a rejection, a rate limit and a timeout, then prints the summary and exits 1', async () => {
+  it('TC-21: an API_URL path prefix is kept in the webhook URL', async () => {
+    const url = await api(() => json(202, { status: 'accepted', job_id: 'tive-qa-prefix' }));
+    await sender(`${url}/ingest`);
+    await submit();
+    expect(received[0]!.url).toBe('/ingest/api/webhook/tive');
+  });
+
+  it('TC-22: rejected, rate-limited and timed-out sends are shown on the page instead of failing the request', async () => {
     const url = await api((index) => {
-      if (index === 1) return json(400, { error: 'validation_failed', message: 'bad' });
+      if (index === 0) return json(400, { error: 'validation_failed', message: '/Location/Latitude must be <= 90' });
+      if (index === 1) return json(401, { error: 'unauthorized' });
       if (index === 2) return json(429, { error: 'rate_limited', retry_after_seconds: 7 }, { 'retry-after': '7' });
-      if (index === 3) return () => {};
-      return json(202, { status: 'accepted', job_id: `tive-qa-${index}` });
+      return () => {};
     });
-    const result = await runCli(url);
+    await sender(url, 300);
 
-    expect(result.code).toBe(1);
-    expect(received).toHaveLength(samples.length);
-    expect(result.out).toContain(`[2/${samples.length}] rejected 400 validation_failed`);
-    expect(result.out).toContain(`[3/${samples.length}] rate_limited 429 Retry-After: 7`);
-    expect(result.out).toContain(`[4/${samples.length}] failed timeout after 300 ms`);
-    expect(result.out).toContain(`[${samples.length}/${samples.length}] accepted 202`);
+    const rejected = await submit();
+    expect(rejected.statusCode).toBe(200);
+    expect(rejected.body).toContain('rejected');
+    expect(rejected.body).toContain('400');
+    expect(rejected.body).toContain('validation_failed');
+    expect(rejected.body).toContain('/Location/Latitude');
+    expect(rejected.body).not.toContain('must be <= 90');
 
-    const table = result.out.split('\n').filter((line) => line.startsWith('|'));
-    expect(table).toHaveLength(samples.length + 2);
-    expect(table[2]).toContain(`| ${samples[0]!.name} `);
-    expect(table[3]).toMatch(/\| rejected +\| 400 +\| validation_failed /);
-    expect(table[5]).toMatch(/\| failed +\| — +\| timeout after 300 ms /);
-    expect(result.out).toContain(`Succeeded: ${samples.length - 3}   Rejected: 1   Rate-limited: 1   Failed: 1`);
+    const unauthorized = await submit();
+    expect(unauthorized.statusCode).toBe(200);
+    expect(unauthorized.body).toContain('rejected');
+    expect(unauthorized.body).toContain('unauthorized');
+
+    const limited = await submit();
+    expect(limited.statusCode).toBe(200);
+    expect(limited.body).toContain('rate_limited');
+    expect(limited.body).toContain('Retry-After: 7');
+
+    const timedOut = await submit();
+    expect(timedOut.statusCode).toBe(200);
+    expect(timedOut.body).toContain('failed');
+    expect(timedOut.body).toContain('timeout after 300 ms');
+
+    expect(received).toHaveLength(4);
+  });
+
+  it('TC-24: form errors send nothing; blanks send null, zeros stay zero and out-of-range values are sent unchanged', async () => {
+    const url = await api((index) => json(202, { status: 'accepted', job_id: `tive-qa-${index}` }));
+    await sender(url);
+
+    const invalid = await submit({ latitude: '', temperatureC: 'warm' });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.body).toContain('warm');
+    expect(invalid.body).not.toContain('accepted');
+    expect(received).toHaveLength(0);
+
+    const sent = await submit({
+      deviceId: '86325706335058',
+      deviceName: '<script>qa</script>',
+      temperatureC: '',
+      humidityPct: '0',
+      batteryPct: '  ',
+      latitude: '95',
+    });
+    expect(sent.statusCode).toBe(200);
+    expect(received).toHaveLength(1);
+    const { body } = received[0]!;
+    expect(body.DeviceId).toBe('86325706335058');
+    expect(body.DeviceName).toBe('<script>qa</script>');
+    expect(body.Temperature?.Celsius ?? null).toBeNull();
+    expect(body.Humidity).toEqual({ Percentage: 0 });
+    expect(body.Battery).toBeNull();
+    expect(body.Location).toMatchObject({ Latitude: 95, Longitude: -73.879285 });
+    expect(sent.body).not.toContain('<script>qa</script>');
   });
 });
