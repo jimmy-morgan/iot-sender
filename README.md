@@ -1,6 +1,8 @@
 # iot-sender
 
-Mock Tive sender: posts Tive webhook payloads to the Integration API (`iot-api`) one at a time and prints the outcome of each, then a summary table.
+Mock Tive sender: a small web form that sends one generated Tive webhook reading to the Integration API (`iot-api`) per submit and shows the API's answer.
+
+The browser only talks to this server. On **Send**, the server builds a full Tive payload from the form, posts it to the API with the API key it holds, and renders the result. There is no client-side JavaScript.
 
 ## Setup
 
@@ -9,63 +11,59 @@ Requires Node 26 and a running Integration API (see the `iot-api` README: `docke
 ```sh
 npm ci
 cp .env.example .env     # set TIVE_API_KEY to the API's TIVE_API_KEY
-npm run build
-npm run send             # sends data/sample-tive-payloads.json
-npm run send -- --file ./my-payloads.json
+npm run build && npm start
 ```
 
-`npm run send` reads `.env` if present; variables already set in the environment win.
+Then open http://localhost:3001. For development, run `npm run build -- --watch` beside `npm run dev`.
+
+`npm start` and `npm run dev` read `.env` if present; variables already set in the environment win.
 
 | Variable | Meaning |
 |---|---|
-| `API_URL` | Integration API base URL, `http:` or `https:` (for example `http://localhost:3000`) |
-| `TIVE_API_KEY` | Sent as `x-api-key`; must match the API's key. Never printed. |
+| `HOST` | Listen address; `0.0.0.0` makes the form reachable from other machines |
+| `PORT` | Listen port (for example `3001`) |
+| `API_URL` | Integration API base URL, `http:` or `https:`. A path prefix is kept: `https://host/ingest` posts to `https://host/ingest/api/webhook/tive` |
+| `TIVE_API_KEY` | Sent as `x-api-key`; must match the API's key. Never shown or logged. |
 | `REQUEST_TIMEOUT_MS` | Per-request timeout in milliseconds (at least 1) |
 
-An invalid or missing variable stops the CLI with exit code 1 and names the variable.
+An invalid or missing variable stops the server with exit code 1 and names the variable.
 
-## Payload file
+## The form
 
-`--file` takes a path relative to the current directory; the default is the bundled `data/sample-tive-payloads.json`. The file must have the shape of the provided samples:
+| Field | Tive payload |
+|---|---|
+| Device ID (IMEI) | `DeviceId` |
+| Device name | `DeviceName` and `EntityName` |
+| Temperature (°C) | `Temperature.Celsius` (`Fahrenheit` is computed from it) |
+| Humidity (%) | `Humidity.Percentage` |
+| Battery (%) | `Battery.Percentage` (with `Estimation: "N/A"`, `IsCharging: false`) |
+| Latitude / Longitude | `Location.Latitude` / `Location.Longitude` |
 
-```json
-{ "description": "...", "payloads": [{ "name": "...", "description": "...", "payload": { "DeviceId": "...", "...": "..." } }] }
-```
+- The defaults are the example in `tive-incoming-schema.json`. **Reset to defaults** reloads them.
+- `EntryTimeEpoch` (milliseconds) and `EntryTimeUtc` are the time you press Send, so every submit is a new reading, not a duplicate.
+- Leaving temperature, humidity or battery blank sends `null` for that reading (`Temperature.Celsius: null`, `Humidity: null`, `Battery: null`).
+- Every other field (cellular, accelerometer, light, address, location method, accuracy, shipment) is a fixed value from the schema's example.
+- The form only checks that required fields are filled in and numbers are numbers. Ranges are not checked: an out-of-range latitude or a 14-digit IMEI is sent as entered, so you can see the API's `400`.
 
-Only each entry's `payload` is sent. A file of any other shape stops the CLI with exit code 1.
+## Results
 
-## Output
+The page keeps your values and shows the outcome and the JSON that was sent:
 
-One progress line per payload, then a table and the totals:
-
-```
-Sending 13 payloads to http://localhost:3000/api/webhook/tive
-[1/13] accepted 202 tive-581686bd…a3f9 (84 ms)
-[2/13] rejected 400 validation_failed (12 ms)
-...
-| #  | Name                          | Device          | EntryTimeEpoch | Outcome  | Status | Detail            | Duration (ms) |
-|----|-------------------------------|-----------------|----------------|----------|--------|-------------------|---------------|
-| 1  | Standard Temperature Shipment | 863257063350583 | 1739215646000  | accepted | 202    | tive-5816…        | 84            |
-...
-
-Succeeded: 7   Rejected: 6   Rate-limited: 0   Failed: 0
-```
-
-| Outcome | When | Status / Detail |
+| Outcome | When | Detail |
 |---|---|---|
 | `accepted` | 202 | the full `job_id` |
 | `rate_limited` | 429 | the `Retry-After` value |
-| `rejected` | any other HTTP response | the status code and the body's `error` (for example `401` / `unauthorized`) |
-| `failed` | timeout or network error | `—` / `timeout after N ms` or the error |
+| `rejected` | any other HTTP response | the body's `error`, plus its `message` when present (for example `validation_failed: /Location/Latitude must be <= 90`) |
+| `failed` | timeout or network error | `timeout after N ms` or the error |
 
-Payloads are sent sequentially: this is a verification tool, not a load generator. A failed request is recorded and the run continues. The exit code is 0 only when every payload was accepted, so the CLI can gate scripts.
+## The form is public
 
-**The bundled sample file deliberately contains invalid payloads** (out-of-range coordinates, numbers sent as strings, a missing `DeviceId`, a seconds-valued `EntryTimeEpoch`), so with it some `400 validation_failed` rejections and exit code 1 are expected. Sending it twice also shows the API's idempotency: the second run gets 202 with the same `job_id`s.
+There is no login. Anyone who can reach the form can push readings into the pipeline, signed with the shared `TIVE_API_KEY`, and their submits count against that key's rate-limit bucket, the same one real Tive deliveries use. Point it only at a non-production API with its own key.
 
 ## Development
 
 ```sh
-npm test          # unit tests, no API needed (they use a local HTTP test server)
+npm test          # no API needed (stubbed sender and a local HTTP test server)
 npm run typecheck
 npm run lint
 ```

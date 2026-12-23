@@ -6,7 +6,7 @@ import { sendPayload } from '../src/send.js';
 
 type Handler = (req: IncomingMessage, res: ServerResponse) => void;
 
-const sample = { name: 'Sample', payload: { DeviceId: '863257063350583' } };
+const payload = { DeviceId: '863257063350583' };
 let server: Server | undefined;
 const requests: { url?: string; headers: IncomingMessage['headers']; body: string }[] = [];
 
@@ -30,7 +30,13 @@ function json(status: number, body: unknown, headers: Record<string, string> = {
   };
 }
 
-const config = (API_URL: string, REQUEST_TIMEOUT_MS = 2000): Config => ({ API_URL, TIVE_API_KEY: 'secret', REQUEST_TIMEOUT_MS });
+const config = (API_URL: string, REQUEST_TIMEOUT_MS = 2000): Config => ({
+  HOST: '127.0.0.1',
+  PORT: 3001,
+  API_URL,
+  TIVE_API_KEY: 'secret',
+  REQUEST_TIMEOUT_MS,
+});
 
 afterEach(async () => {
   requests.length = 0;
@@ -42,13 +48,13 @@ afterEach(async () => {
 describe('sendPayload', () => {
   it('reports 202 as accepted with the job id and sends the key and JSON body', async () => {
     const url = await serve(json(202, { status: 'accepted', job_id: 'tive-abc' }));
-    const result = await sendPayload(sample, config(url));
-    expect(result).toMatchObject({ name: 'Sample', outcome: 'accepted', status: 202, jobId: 'tive-abc' });
+    const result = await sendPayload(payload, config(url));
+    expect(result).toMatchObject({ outcome: 'accepted', status: 202, jobId: 'tive-abc' });
     expect(result.durationMs).toBeGreaterThanOrEqual(0);
     expect(requests[0]).toMatchObject({
       url: '/api/webhook/tive',
       headers: { 'x-api-key': 'secret', 'content-type': 'application/json' },
-      body: JSON.stringify(sample.payload),
+      body: JSON.stringify(payload),
     });
   });
 
@@ -58,12 +64,21 @@ describe('sendPayload', () => {
     [503, 'service_unavailable'],
   ])('reports %i as rejected with the error as detail', async (status, error) => {
     const url = await serve(json(status, { error }));
-    expect(await sendPayload(sample, config(url))).toMatchObject({ outcome: 'rejected', status, detail: error });
+    expect(await sendPayload(payload, config(url))).toMatchObject({ outcome: 'rejected', status, detail: error });
+  });
+
+  it('adds the message to the error when the body has one', async () => {
+    const url = await serve(json(400, { error: 'validation_failed', message: '/Location/Latitude must be <= 90' }));
+    expect(await sendPayload(payload, config(url))).toMatchObject({
+      outcome: 'rejected',
+      status: 400,
+      detail: 'validation_failed: /Location/Latitude must be <= 90',
+    });
   });
 
   it('reports 429 as rate_limited with the Retry-After value', async () => {
     const url = await serve(json(429, { error: 'rate_limited', retry_after_seconds: 30 }, { 'retry-after': '30' }));
-    expect(await sendPayload(sample, config(url))).toMatchObject({
+    expect(await sendPayload(payload, config(url))).toMatchObject({
       outcome: 'rate_limited',
       status: 429,
       detail: 'Retry-After: 30',
@@ -72,7 +87,7 @@ describe('sendPayload', () => {
 
   it('reports a server that never answers as failed with the timeout', async () => {
     const url = await serve(() => {});
-    expect(await sendPayload(sample, config(url, 100))).toMatchObject({
+    expect(await sendPayload(payload, config(url, 100))).toMatchObject({
       outcome: 'failed',
       detail: 'timeout after 100 ms',
     });
@@ -83,7 +98,7 @@ describe('sendPayload', () => {
       res.writeHead(502, { 'content-type': 'text/html' });
       res.end('<html>bad gateway</html>');
     });
-    expect(await sendPayload(sample, config(url))).toMatchObject({ outcome: 'rejected', status: 502, detail: 'Bad Gateway' });
+    expect(await sendPayload(payload, config(url))).toMatchObject({ outcome: 'rejected', status: 502, detail: 'Bad Gateway' });
   });
 
   it('reports a timeout while reading an error body as failed, not rejected', async () => {
@@ -91,7 +106,7 @@ describe('sendPayload', () => {
       res.writeHead(400, { 'content-type': 'application/json' });
       res.write('{"error":');
     });
-    const result = await sendPayload(sample, config(url, 200));
+    const result = await sendPayload(payload, config(url, 200));
     expect(result).toMatchObject({ outcome: 'failed', detail: 'timeout after 200 ms' });
     expect(result.status).toBeUndefined();
   });
@@ -101,7 +116,7 @@ describe('sendPayload', () => {
       res.writeHead(202, { 'content-type': 'application/json' });
       res.end('not json');
     });
-    const result = await sendPayload(sample, config(url));
+    const result = await sendPayload(payload, config(url));
     expect(result.outcome).toBe('failed');
     expect(result.jobId).toBeUndefined();
   });
@@ -114,7 +129,7 @@ describe('sendPayload', () => {
     ['a null body and no', null],
   ])('reports a 202 with %s job_id as failed', async (_name, body) => {
     const url = await serve(json(202, body));
-    const result = await sendPayload(sample, config(url));
+    const result = await sendPayload(payload, config(url));
     expect(result).toMatchObject({ outcome: 'failed', detail: 'invalid response: job_id is not a string' });
     expect(result.jobId).toBeUndefined();
   });
@@ -133,7 +148,7 @@ describe('sendPayload', () => {
         res.writeHead(307, { location: target });
         res.end();
       });
-      const result = await sendPayload(sample, config(url));
+      const result = await sendPayload(payload, config(url));
       expect(result.outcome).toBe('failed');
       expect(result.detail).toContain('redirect');
       expect(received).toEqual([]);
@@ -147,15 +162,20 @@ describe('sendPayload', () => {
     const url = await serve(json(202, {}));
     server!.close();
     server = undefined;
-    const result = await sendPayload(sample, config(url));
+    const result = await sendPayload(payload, config(url));
     expect(result.outcome).toBe('failed');
     expect(result.status).toBeUndefined();
     expect(result.detail).toContain('ECONNREFUSED');
   });
 
-  it.each(['', '/'])('posts to /api/webhook/tive when API_URL ends with %j', async (suffix) => {
+  it.each([
+    ['', '/api/webhook/tive'],
+    ['/', '/api/webhook/tive'],
+    ['/ingest', '/ingest/api/webhook/tive'],
+    ['/ingest/', '/ingest/api/webhook/tive'],
+  ])('posts to the webhook under API_URL ending with %j', async (suffix, path) => {
     const url = await serve(json(202, { job_id: 'tive-1' }));
-    await sendPayload(sample, config(`${url}${suffix}`));
-    expect(requests[0]!.url).toBe('/api/webhook/tive');
+    await sendPayload(payload, config(`${url}${suffix}`));
+    expect(requests[0]!.url).toBe(path);
   });
 });

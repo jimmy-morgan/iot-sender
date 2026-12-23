@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { ConfigError, loadConfig } from '../src/config.js';
 
-const valid = { API_URL: 'http://localhost:3000', TIVE_API_KEY: 'secret', REQUEST_TIMEOUT_MS: '5000' };
+const valid = {
+  HOST: '0.0.0.0',
+  PORT: '3001',
+  API_URL: 'http://localhost:3000', TIVE_API_KEY: 'secret', REQUEST_TIMEOUT_MS: '5000',
+};
 
 function variablesOf(env: Record<string, string | undefined>): string[] {
   try {
@@ -15,10 +19,16 @@ function variablesOf(env: Record<string, string | undefined>): string[] {
 
 describe('loadConfig', () => {
   it('parses a valid environment', () => {
-    expect(loadConfig(valid)).toEqual({ ...valid, REQUEST_TIMEOUT_MS: 5000 });
+    expect(loadConfig(valid)).toEqual({ ...valid, PORT: 3001, REQUEST_TIMEOUT_MS: 5000 });
   });
 
   it.each([
+    ['HOST', ''],
+    ['HOST', '  '],
+    ['PORT', ''],
+    ['PORT', 'abc'],
+    ['PORT', '0'],
+    ['PORT', '70000'],
     ['API_URL', 'ftp://localhost'],
     ['API_URL', 'not a url'],
     ['TIVE_API_KEY', '  '],
@@ -33,7 +43,7 @@ describe('loadConfig', () => {
     const before = { ...process.env };
     const error = (() => {
       try {
-        loadConfig({ API_URL: 'http://localhost:3000', REQUEST_TIMEOUT_MS: 'top-secret' });
+        loadConfig({ ...valid, TIVE_API_KEY: undefined, REQUEST_TIMEOUT_MS: 'top-secret' });
       } catch (err) {
         return err as ConfigError;
       }

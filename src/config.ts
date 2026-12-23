@@ -9,7 +9,11 @@ export class ConfigError extends Error {
   }
 }
 
+const nonBlank = z.string().refine((value) => value.trim() !== '');
+
 const schema = z.object({
+  HOST: nonBlank,
+  PORT: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(1).max(65535)),
   API_URL: z.string().refine((value) => {
     try {
       return ['http:', 'https:'].includes(new URL(value).protocol);
@@ -17,7 +21,7 @@ const schema = z.object({
       return false;
     }
   }),
-  TIVE_API_KEY: z.string().refine((value) => value.trim() !== ''),
+  TIVE_API_KEY: nonBlank,
   REQUEST_TIMEOUT_MS: z
     .string()
     .regex(/^\d+$/)
