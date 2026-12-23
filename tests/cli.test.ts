@@ -14,14 +14,18 @@ afterEach(async () => {
   removeTempDirs();
 });
 
-async function apiAnswering(status: (body: { DeviceId?: string }) => number): Promise<string> {
+async function apiAnswering(
+  status: (body: { DeviceId?: string }) => number,
+  jobId: (body: { DeviceId?: string }) => unknown = () => 'tive-1',
+): Promise<string> {
   server = createServer((req, res) => {
     let body = '';
     req.on('data', (chunk) => (body += chunk));
     req.on('end', () => {
-      const code = status(JSON.parse(body));
+      const parsed = JSON.parse(body);
+      const code = status(parsed);
       res.writeHead(code, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(code === 202 ? { status: 'accepted', job_id: 'tive-1' } : { error: 'validation_failed' }));
+      res.end(JSON.stringify(code === 202 ? { status: 'accepted', job_id: jobId(parsed) } : { error: 'validation_failed' }));
     });
   });
   await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
@@ -67,6 +71,18 @@ describe('cli', () => {
     expect(result.out).toContain('[2/2] rejected 400 validation_failed');
     expect(result.out).toContain('Succeeded: 1   Rejected: 1');
     expect(result.out).not.toContain('secret-key');
+  });
+
+  it('reports a non-string job_id as failed and still renders the summary', async () => {
+    const url = await apiAnswering(
+      () => 202,
+      (body) => (body.DeviceId === 'good' ? 123 : 'tive-2'),
+    );
+    const result = await runCli(['--file', payloadFile()], env(url));
+    expect(result.code).toBe(1);
+    expect(result.out).toContain('[1/2] failed invalid response: job_id is not a string');
+    expect(result.out).toContain('[2/2] accepted 202 tive-2');
+    expect(result.out).toContain('Succeeded: 1   Rejected: 0   Rate-limited: 0   Failed: 1');
   });
 
   it('exits 1 with the config error on stderr', async () => {

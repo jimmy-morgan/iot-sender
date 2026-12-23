@@ -106,6 +106,19 @@ describe('sendPayload', () => {
     expect(result.jobId).toBeUndefined();
   });
 
+  it.each([
+    ['a numeric', { job_id: 123 }],
+    ['an object', { job_id: { id: 'tive-1' } }],
+    ['an empty', { job_id: '' }],
+    ['a missing', { status: 'accepted' }],
+    ['a null body and no', null],
+  ])('reports a 202 with %s job_id as failed', async (_name, body) => {
+    const url = await serve(json(202, body));
+    const result = await sendPayload(sample, config(url));
+    expect(result).toMatchObject({ outcome: 'failed', detail: 'invalid response: job_id is not a string' });
+    expect(result.jobId).toBeUndefined();
+  });
+
   it('refuses a redirect and never sends the key to the redirect target', async () => {
     const received: IncomingMessage['headers'][] = [];
     const other = createServer((req, res) => {

@@ -48,8 +48,11 @@ export async function sendPayload({ name, payload }: Sample, config: Config): Pr
     });
     const { status } = response;
     if (status === 202) {
-      const body = (await response.json()) as { job_id?: string };
-      return { name, outcome: 'accepted', status, jobId: body.job_id, durationMs: elapsed() };
+      const jobId = ((await response.json()) as { job_id?: unknown } | null)?.job_id;
+      if (typeof jobId !== 'string' || jobId === '') {
+        return { name, outcome: 'failed', detail: 'invalid response: job_id is not a string', durationMs: elapsed() };
+      }
+      return { name, outcome: 'accepted', status, jobId, durationMs: elapsed() };
     }
     if (status === 429) {
       await response.body?.cancel();
