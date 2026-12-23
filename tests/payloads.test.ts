@@ -1,14 +1,17 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { loadPayloads, PayloadFileError } from '../src/payloads.js';
+import { makeTempDir, removeTempDirs } from './temp-dirs.js';
 
 function file(content: string): string {
-  const path = join(mkdtempSync(join(tmpdir(), 'iot-sender-')), 'payloads.json');
+  const path = join(makeTempDir(), 'payloads.json');
   writeFileSync(path, content);
   return path;
 }
+
+// The it.each table below creates files at collection time, so cleanup runs once after the whole file.
+afterAll(removeTempDirs);
 
 describe('loadPayloads', () => {
   it('returns each entry name and inner payload', () => {

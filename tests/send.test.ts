@@ -78,6 +78,58 @@ describe('sendPayload', () => {
     });
   });
 
+  it('reports a completed non-JSON error body as rejected with the status text', async () => {
+    const url = await serve((_req, res) => {
+      res.writeHead(502, { 'content-type': 'text/html' });
+      res.end('<html>bad gateway</html>');
+    });
+    expect(await sendPayload(sample, config(url))).toMatchObject({ outcome: 'rejected', status: 502, detail: 'Bad Gateway' });
+  });
+
+  it('reports a timeout while reading an error body as failed, not rejected', async () => {
+    const url = await serve((_req, res) => {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.write('{"error":');
+    });
+    const result = await sendPayload(sample, config(url, 200));
+    expect(result).toMatchObject({ outcome: 'failed', detail: 'timeout after 200 ms' });
+    expect(result.status).toBeUndefined();
+  });
+
+  it('reports a 202 with a malformed body as failed', async () => {
+    const url = await serve((_req, res) => {
+      res.writeHead(202, { 'content-type': 'application/json' });
+      res.end('not json');
+    });
+    const result = await sendPayload(sample, config(url));
+    expect(result.outcome).toBe('failed');
+    expect(result.jobId).toBeUndefined();
+  });
+
+  it('refuses a redirect and never sends the key to the redirect target', async () => {
+    const received: IncomingMessage['headers'][] = [];
+    const other = createServer((req, res) => {
+      received.push(req.headers);
+      res.writeHead(202, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ job_id: 'tive-stolen' }));
+    });
+    await new Promise<void>((resolve) => other.listen(0, '127.0.0.1', resolve));
+    try {
+      const target = `http://127.0.0.1:${(other.address() as AddressInfo).port}/collect`;
+      const url = await serve((_req, res) => {
+        res.writeHead(307, { location: target });
+        res.end();
+      });
+      const result = await sendPayload(sample, config(url));
+      expect(result.outcome).toBe('failed');
+      expect(result.detail).toContain('redirect');
+      expect(received).toEqual([]);
+    } finally {
+      other.closeAllConnections();
+      await new Promise((resolve) => other.close(resolve));
+    }
+  });
+
   it('reports a refused connection as failed', async () => {
     const url = await serve(json(202, {}));
     server!.close();

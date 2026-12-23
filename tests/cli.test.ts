@@ -1,16 +1,17 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { run } from '../src/cli.js';
+import { makeTempDir, removeTempDirs } from './temp-dirs.js';
 
 let server: Server | undefined;
 
 afterEach(async () => {
   await new Promise((resolve) => server?.close(resolve) ?? resolve(undefined));
   server = undefined;
+  removeTempDirs();
 });
 
 async function apiAnswering(status: (body: { DeviceId?: string }) => number): Promise<string> {
@@ -28,7 +29,7 @@ async function apiAnswering(status: (body: { DeviceId?: string }) => number): Pr
 }
 
 function payloadFile(): string {
-  const path = join(mkdtempSync(join(tmpdir(), 'iot-sender-')), 'payloads.json');
+  const path = join(makeTempDir(), 'payloads.json');
   writeFileSync(
     path,
     JSON.stringify({
@@ -74,8 +75,24 @@ describe('cli', () => {
     expect(result.err).toContain('TIVE_API_KEY');
   });
 
+  it.each([
+    ['an unknown option', ['--bogus']],
+    ['--file without a path', ['--file']],
+    ['a positional argument', ['extra']],
+  ])('exits 1 for %s without sending anything', async (_name, argv) => {
+    let requests = 0;
+    const url = await apiAnswering(() => {
+      requests++;
+      return 202;
+    });
+    const result = await runCli(argv, env(url));
+    expect(result.code).toBe(1);
+    expect(result.err).not.toBe('');
+    expect(requests).toBe(0);
+  });
+
   it('exits 1 for a payload file of the wrong shape', async () => {
-    const path = join(mkdtempSync(join(tmpdir(), 'iot-sender-')), 'bad.json');
+    const path = join(makeTempDir(), 'bad.json');
     writeFileSync(path, '[]');
     const result = await runCli(['--file', path], env('http://localhost:3000'));
     expect(result.code).toBe(1);
@@ -84,7 +101,7 @@ describe('cli', () => {
 
   it('finds the bundled sample file from any working directory', async () => {
     const cwd = process.cwd();
-    process.chdir(mkdtempSync(join(tmpdir(), 'iot-sender-cwd-')));
+    process.chdir(makeTempDir('iot-sender-cwd-'));
     try {
       const url = await apiAnswering(() => 202);
       const result = await runCli([], env(url));

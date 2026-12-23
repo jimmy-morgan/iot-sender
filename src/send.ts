@@ -14,9 +14,16 @@ export interface SendResult {
 
 const WEBHOOK_PATH = '/api/webhook/tive';
 
+// Reading the body can still time out or lose the connection; only a complete non-JSON body falls back.
 async function readError(response: Response): Promise<string> {
-  const body: unknown = await response.json().catch(() => undefined);
-  const error = (body as { error?: unknown } | undefined)?.error;
+  const text = await response.text();
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return response.statusText;
+  }
+  const error = (body as { error?: unknown } | null)?.error;
   return typeof error === 'string' ? error : response.statusText;
 }
 
@@ -35,6 +42,8 @@ export async function sendPayload({ name, payload }: Sample, config: Config): Pr
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-api-key': config.TIVE_API_KEY },
       body: JSON.stringify(payload),
+      // fetch would replay x-api-key to whatever origin a redirect names.
+      redirect: 'error',
       signal: AbortSignal.timeout(config.REQUEST_TIMEOUT_MS),
     });
     const { status } = response;
