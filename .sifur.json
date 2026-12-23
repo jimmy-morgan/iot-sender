@@ -1,0 +1,19 @@
+{
+  "setup": [
+    "npm ci"
+  ],
+  "gates": [
+    {
+      "name": "typecheck",
+      "run": "npm run typecheck"
+    },
+    {
+      "name": "lint",
+      "run": "npm run lint"
+    },
+    {
+      "name": "test",
+      "run": "npm test"
+    }
+  ]
+}
