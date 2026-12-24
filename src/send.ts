@@ -11,12 +11,16 @@ export interface SendResult {
 }
 
 /** Relative to API_URL with a trailing slash, so a path prefix in API_URL is kept. */
-export function webhookUrl(apiUrl: string): URL {
-  return new URL('api/webhook/tive', apiUrl.endsWith('/') ? apiUrl : `${apiUrl}/`);
+export function apiUrl(base: string, path: string): URL {
+  return new URL(path, base.endsWith('/') ? base : `${base}/`);
+}
+
+export function webhookUrl(base: string): URL {
+  return apiUrl(base, 'api/webhook/tive');
 }
 
 // Reading the body can still time out or lose the connection; only a complete non-JSON body falls back.
-async function readError(response: Response): Promise<string> {
+export async function readError(response: Response): Promise<string> {
   const text = await response.text();
   let body: unknown;
   try {
@@ -29,21 +33,26 @@ async function readError(response: Response): Promise<string> {
   return typeof message === 'string' ? `${error}: ${message}` : error;
 }
 
-function failureDetail(err: unknown, timeoutMs: number): string {
+export function failureDetail(err: unknown, timeoutMs: number): string {
   if (err instanceof Error && err.name === 'TimeoutError') return `timeout after ${timeoutMs} ms`;
   if (!(err instanceof Error)) return String(err);
   return err.cause instanceof Error ? `${err.message}: ${err.cause.message}` : err.message;
 }
 
-/** Posts one payload and classifies the outcome; never throws. */
-export async function sendPayload(payload: unknown, config: Config): Promise<SendResult> {
+export async function retryAfter(response: Response): Promise<string> {
+  await response.body?.cancel();
+  return `Retry-After: ${response.headers.get('retry-after') ?? 'unknown'}`;
+}
+
+/** Posts the JSON text exactly as given and classifies the outcome; never throws. */
+export async function sendPayload(body: string, config: Config): Promise<SendResult> {
   const started = performance.now();
   const elapsed = () => Math.round(performance.now() - started);
   try {
     const response = await fetch(webhookUrl(config.API_URL), {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-api-key': config.TIVE_API_KEY },
-      body: JSON.stringify(payload),
+      body,
       // fetch would replay x-api-key to whatever origin a redirect names.
       redirect: 'error',
       signal: AbortSignal.timeout(config.REQUEST_TIMEOUT_MS),
@@ -57,9 +66,7 @@ export async function sendPayload(payload: unknown, config: Config): Promise<Sen
       return { outcome: 'accepted', status, jobId, durationMs: elapsed() };
     }
     if (status === 429) {
-      await response.body?.cancel();
-      const retryAfter = response.headers.get('retry-after') ?? 'unknown';
-      return { outcome: 'rate_limited', status, detail: `Retry-After: ${retryAfter}`, durationMs: elapsed() };
+      return { outcome: 'rate_limited', status, detail: await retryAfter(response), durationMs: elapsed() };
     }
     return { outcome: 'rejected', status, detail: await readError(response), durationMs: elapsed() };
   } catch (err) {

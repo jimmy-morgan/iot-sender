@@ -1,62 +1,71 @@
 import { describe, expect, it } from 'vitest';
-import { buildTivePayload, FORM_DEFAULTS, parseForm, type FormInput, type FormValues } from '../src/mock-tive.js';
+import {
+  buildTivePayload,
+  FORM_DEFAULTS,
+  getPreset,
+  parseForm,
+  PRESETS,
+} from '../src/mock-tive.js';
 
 const NOW = Date.UTC(2026, 11, 23, 12, 0, 0, 0);
 
-function valuesOf(input: FormInput): FormValues {
-  const parsed = parseForm(input);
-  if ('errors' in parsed) throw new Error(JSON.stringify(parsed.errors));
-  return parsed.values;
-}
-
-function errorsOf(overrides: Partial<FormInput>) {
-  const parsed = parseForm({ ...FORM_DEFAULTS, ...overrides });
-  return 'errors' in parsed ? parsed.errors : {};
-}
-
 describe('parseForm', () => {
   it('parses the defaults', () => {
-    expect(valuesOf(FORM_DEFAULTS)).toEqual({
+    expect(parseForm(FORM_DEFAULTS)).toEqual({
       deviceId: '863257063350583',
       deviceName: 'A571992',
       temperatureC: 5,
       humidityPct: 38.7,
       batteryPct: 65,
+      timestampMs: null,
       latitude: 40.810562,
       longitude: -73.879285,
     });
   });
 
-  it.each(['deviceId', 'deviceName', 'latitude', 'longitude'] as const)('requires %s', (field) => {
-    expect(errorsOf({ [field]: '  ' })).toEqual({ [field]: 'Required' });
-  });
-
-  it.each(['warm', '1e', 'NaN'])('rejects %j in a numeric field', (value) => {
-    expect(errorsOf({ temperatureC: value, latitude: value })).toEqual({
-      temperatureC: 'Must be a number',
-      latitude: 'Must be a number',
+  it('sends device ID and name exactly as typed, blank and padded included', () => {
+    expect(parseForm({ ...FORM_DEFAULTS, deviceId: '', deviceName: '  A571992 ' })).toMatchObject({
+      deviceId: '',
+      deviceName: '  A571992 ',
     });
   });
 
+  it.each<[string, unknown]>([
+    ['95', 95],
+    [' 40.5 ', 40.5],
+    ['abc', 'abc'],
+    ['"91"', '"91"'],
+    ['', null],
+    ['   ', null],
+  ])('sends latitude %j as %j', (typed, sent) => {
+    expect(parseForm({ ...FORM_DEFAULTS, latitude: typed }).latitude).toEqual(sent);
+  });
+
   it.each(['', '   '])('treats %j as blank, never 0', (value) => {
-    expect(valuesOf({ ...FORM_DEFAULTS, temperatureC: value, humidityPct: value, batteryPct: value })).toMatchObject({
+    expect(parseForm({ ...FORM_DEFAULTS, temperatureC: value, humidityPct: value, batteryPct: value })).toMatchObject({
       temperatureC: null,
       humidityPct: null,
       batteryPct: null,
     });
   });
+});
 
-  it('passes out-of-range values and a 14-digit IMEI through unchanged', () => {
-    expect(valuesOf({ ...FORM_DEFAULTS, latitude: '95', deviceId: '86325706335058' })).toMatchObject({
-      latitude: 95,
-      deviceId: '86325706335058',
-    });
+describe('getPreset', () => {
+  it.each(Object.keys(PRESETS))('finds %s', (name) => {
+    expect(getPreset(name)).toBe(PRESETS[name]);
   });
+
+  it.each<unknown>(['constructor', 'toString', '__proto__', ['zero-readings', 'seconds-timestamp'], undefined, 'nope'])(
+    'treats %j as unknown',
+    (name) => {
+      expect(getPreset(name)).toBeUndefined();
+    },
+  );
 });
 
 describe('buildTivePayload', () => {
   it('builds the full Tive object from the defaults', () => {
-    expect(buildTivePayload(valuesOf(FORM_DEFAULTS), NOW)).toEqual({
+    expect(buildTivePayload(parseForm(FORM_DEFAULTS), NOW)).toEqual({
       EntityName: 'A571992',
       EntryTimeEpoch: NOW,
       EntryTimeUtc: '2026-12-23T12:00:00Z',
@@ -103,7 +112,7 @@ describe('buildTivePayload', () => {
 
   it('sends null for blank readings', () => {
     const payload = buildTivePayload(
-      valuesOf({ ...FORM_DEFAULTS, temperatureC: '', humidityPct: '', batteryPct: '' }),
+      parseForm({ ...FORM_DEFAULTS, temperatureC: '', humidityPct: '', batteryPct: '' }),
       NOW,
     );
     expect(payload).toMatchObject({ Temperature: { Celsius: null, Fahrenheit: null }, Humidity: null, Battery: null });
@@ -111,7 +120,7 @@ describe('buildTivePayload', () => {
 
   it('keeps 0 readings as 0', () => {
     const payload = buildTivePayload(
-      valuesOf({ ...FORM_DEFAULTS, temperatureC: '0', humidityPct: '0', batteryPct: '0' }),
+      parseForm({ ...FORM_DEFAULTS, temperatureC: '0', humidityPct: '0', batteryPct: '0' }),
       NOW,
     );
     expect(payload).toMatchObject({
@@ -121,8 +130,53 @@ describe('buildTivePayload', () => {
     });
   });
 
+  it('sends a non-numeric Celsius as typed with a null Fahrenheit, never NaN', () => {
+    const payload = buildTivePayload(parseForm({ ...FORM_DEFAULTS, temperatureC: 'abc' }), NOW);
+    expect(payload.Temperature).toEqual({ Celsius: 'abc', Fahrenheit: null });
+    expect(JSON.stringify(payload)).not.toContain('NaN');
+  });
+
+  it('sends non-numeric humidity and battery as typed in Percentage', () => {
+    const payload = buildTivePayload(parseForm({ ...FORM_DEFAULTS, humidityPct: 'wet', batteryPct: 'full' }), NOW);
+    expect(payload).toMatchObject({ Humidity: { Percentage: 'wet' }, Battery: { Percentage: 'full' } });
+  });
+
+  it('takes EntryTimeEpoch and EntryTimeUtc from the Timestamp field', () => {
+    const payload = buildTivePayload(parseForm({ ...FORM_DEFAULTS, timestampMs: '1766491200000' }), NOW);
+    expect(payload).toMatchObject({ EntryTimeEpoch: 1766491200000, EntryTimeUtc: '2025-12-23T12:00:00Z' });
+  });
+
+  it('sends a non-numeric Timestamp as typed, with EntryTimeUtc from the time of Send', () => {
+    const payload = buildTivePayload(parseForm({ ...FORM_DEFAULTS, timestampMs: 'abc' }), NOW);
+    expect(payload).toMatchObject({ EntryTimeEpoch: 'abc', EntryTimeUtc: '2026-12-23T12:00:00Z' });
+  });
+
+  it('falls back to the time of Send for EntryTimeUtc when the Timestamp is no valid date', () => {
+    const payload = buildTivePayload(parseForm({ ...FORM_DEFAULTS, timestampMs: '1e20' }), NOW);
+    expect(payload).toMatchObject({ EntryTimeEpoch: 1e20, EntryTimeUtc: '2026-12-23T12:00:00Z' });
+  });
+
+  it("applies each preset's values and payload overrides", () => {
+    const payloadOf = (name: string) => {
+      const preset = getPreset(name)!;
+      return buildTivePayload(parseForm(preset.values), NOW, preset.overrides);
+    };
+    expect(payloadOf('zero-readings')).toMatchObject({
+      Temperature: { Celsius: 0, Fahrenheit: 32 },
+      Humidity: { Percentage: 0 },
+      Light: { Lux: 0 },
+    });
+    expect(payloadOf('fractional-accuracy-battery')).toMatchObject({
+      Battery: { Percentage: 87.5 },
+      Location: { Accuracy: { Meters: 0.4, Kilometers: 0.0004, Miles: 0.000249 } },
+    });
+    expect(payloadOf('seconds-timestamp')).toMatchObject({ EntryTimeEpoch: 1766491200 });
+    expect(payloadOf('invalid-coordinates')).toMatchObject({ Location: { Latitude: 95 } });
+    expect(payloadOf('valid-cold-chain')).toEqual(buildTivePayload(parseForm(FORM_DEFAULTS), NOW));
+  });
+
   it('uses the submit time, so each submit is a new reading', () => {
-    const values = valuesOf(FORM_DEFAULTS);
+    const values = parseForm(FORM_DEFAULTS);
     expect(buildTivePayload(values, NOW).EntryTimeEpoch).not.toBe(buildTivePayload(values, NOW + 1).EntryTimeEpoch);
   });
 });
