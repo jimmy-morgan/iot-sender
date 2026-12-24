@@ -1,7 +1,11 @@
+import { existsSync } from 'node:fs';
 import { buildApp } from './app.js';
 import { ConfigError, loadConfig } from './config.js';
 
 const SHUTDOWN_GUARD_MS = 10_000;
+
+// Covers a bare `node dist/server.js` too; variables already set in the environment win.
+if (existsSync('.env')) process.loadEnvFile('.env');
 
 try {
   const config = loadConfig();
