@@ -32,6 +32,16 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
     },
   });
 
+  // A response finishing after close() began would otherwise leave its keep-alive socket open, so close() would
+  // wait for the keep-alive timeout and the shutdown guard would exit 1.
+  let closing = false;
+  app.addHook('preClose', async () => {
+    closing = true;
+  });
+  app.addHook('onSend', async (_request, reply) => {
+    if (closing) reply.header('connection', 'close');
+  });
+
   const page = (reply: FastifyReply, status: number, model: Omit<PageModel, 'target'>) =>
     reply.code(status).type('text/html; charset=utf-8').send(renderPage({ target, ...model }));
 
