@@ -27,6 +27,8 @@ async function api(replyFor: (index: number) => Reply): Promise<string> {
     let body = '';
     req.on('data', (chunk) => (body += chunk));
     req.on('end', () => {
+      // The sender also reads the API's inspection endpoints; only webhook posts are under test here.
+      if (req.method !== 'POST') return json(404, { error: 'not_found' })(res);
       received.push({ url: req.url, headers: req.headers, body: JSON.parse(body) });
       replyFor(received.length - 1)(res);
     });
@@ -160,15 +162,16 @@ describe('mock Tive sender web form acceptance', () => {
     expect(received).toHaveLength(4);
   });
 
-  it('TC-24: form errors send nothing; blanks send null, zeros stay zero and out-of-range values are sent unchanged', async () => {
+  it('TC-24: nothing is checked; blanks send null, zeros stay zero and out-of-range values are sent unchanged', async () => {
     const url = await api((index) => json(202, { status: 'accepted', job_id: `tive-qa-${index}` }));
     await sender(url);
 
-    const invalid = await submit({ latitude: '', temperatureC: 'warm' });
-    expect(invalid.statusCode).toBe(400);
-    expect(invalid.body).toContain('warm');
-    expect(invalid.body).not.toContain('accepted');
-    expect(received).toHaveLength(0);
+    const unchecked = await submit({ latitude: '', temperatureC: 'warm' });
+    expect(unchecked.statusCode).toBe(200);
+    expect(received).toHaveLength(1);
+    expect(received[0]!.body.Temperature).toEqual({ Celsius: 'warm', Fahrenheit: null });
+    expect(received[0]!.body.Location).toMatchObject({ Latitude: null });
+    received.length = 0;
 
     const sent = await submit({
       deviceId: '86325706335058',

@@ -2,11 +2,11 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Config } from '../src/config.js';
-import { sendPayload } from '../src/send.js';
+import { apiUrl, sendPayload } from '../src/send.js';
 
 type Handler = (req: IncomingMessage, res: ServerResponse) => void;
 
-const payload = { DeviceId: '863257063350583' };
+const payload = JSON.stringify({ DeviceId: '863257063350583' });
 let server: Server | undefined;
 const requests: { url?: string; headers: IncomingMessage['headers']; body: string }[] = [];
 
@@ -45,6 +45,17 @@ afterEach(async () => {
   server = undefined;
 });
 
+describe('apiUrl', () => {
+  it.each([
+    ['http://api.test', 'http://api.test/api/jobs/x'],
+    ['http://api.test/', 'http://api.test/api/jobs/x'],
+    ['http://api.test/ingest', 'http://api.test/ingest/api/jobs/x'],
+    ['http://api.test/ingest/', 'http://api.test/ingest/api/jobs/x'],
+  ])('keeps the base path of %s', (base, expected) => {
+    expect(apiUrl(base, 'api/jobs/x').href).toBe(expected);
+  });
+});
+
 describe('sendPayload', () => {
   it('reports 202 as accepted with the job id and sends the key and JSON body', async () => {
     const url = await serve(json(202, { status: 'accepted', job_id: 'tive-abc' }));
@@ -54,8 +65,15 @@ describe('sendPayload', () => {
     expect(requests[0]).toMatchObject({
       url: '/api/webhook/tive',
       headers: { 'x-api-key': 'secret', 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: payload,
     });
+  });
+
+  it('posts the given text byte for byte, even when it is not what the sender would build', async () => {
+    const url = await serve(json(400, { error: 'validation_failed' }));
+    const body = '{ "DeviceId" : "86325706335058",\t"x": "é" }';
+    await sendPayload(body, config(url));
+    expect(requests[0]!.body).toBe(body);
   });
 
   it.each([
