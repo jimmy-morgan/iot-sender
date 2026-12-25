@@ -44,9 +44,13 @@ function parseSeenJobs(value: unknown): string[] {
     .slice(-SEEN_JOBS_KEPT);
 }
 
-function prettyJson(body: string): string {
+export const PRETTY_JSON_MAX = 64 * 1024;
+
+/** Indented copy of the body; deeply nested input can indent into megabytes, so above the cap it stays as sent. */
+export function prettyJson(body: string): string {
   try {
-    return JSON.stringify(JSON.parse(body), null, 2);
+    const pretty = JSON.stringify(JSON.parse(body), null, 2);
+    return pretty.length <= PRETTY_JSON_MAX ? pretty : body;
   } catch {
     return body;
   }
