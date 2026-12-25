@@ -227,7 +227,7 @@ describe('sender form sends unchecked input and shows the stored result', () => 
     const expectations: Record<string, [string, string, string]> = {
       'valid-cold-chain': ['Valid cold chain', 'stored', 'latitude'],
       'zero-readings': ['Zero readings', 'stored', 'temperatureC" value="0'],
-      'fractional-accuracy-battery': ['Fractional accuracy and battery', 'stored', 'batteryPct" value="87.5'],
+      'fractional-accuracy-battery': ['Fractional accuracy and battery (rounded)', 'stored', 'batteryPct" value="87.5'],
       'seconds-timestamp': ['Seconds timestamp', '400', 'timestampMs" value="1766491200'],
       'invalid-coordinates': ['Invalid coordinates', '400', 'latitude" value="95'],
     };
@@ -237,7 +237,7 @@ describe('sender form sends unchecked input and shows the stored result', () => 
       const form = await app!.inject({ method: 'GET', url: `/?preset=${name}` });
       expect(form.statusCode).toBe(200);
       expect(form.body).toContain(`<a href="/?preset=${name}">${label}</a>`);
-      expect(form.body).toMatch(new RegExp(`Preset: ${label}\\. Expects [^<]*${expects}`));
+      expect(form.body).toMatch(new RegExp(`Preset: ${label.replace(/[()]/g, '\\$&')}\\. Expects [^<]*${expects}`));
       expect(form.body).toContain(`name="${filled}"`);
 
       const fields = Object.fromEntries(Object.keys(FORM_DEFAULTS).map((key) => [key, field(form.body, key)]));

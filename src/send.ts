@@ -44,14 +44,17 @@ export async function retryAfter(response: Response): Promise<string> {
   return `Retry-After: ${response.headers.get('retry-after') ?? 'unknown'}`;
 }
 
-/** Posts the JSON text exactly as given and classifies the outcome; never throws. */
-export async function sendPayload(body: string, config: Config): Promise<SendResult> {
+/** Posts the JSON text exactly as given (or no body) and classifies the outcome; never throws. */
+export async function postJson(url: URL, body: string | undefined, config: Config): Promise<SendResult> {
   const started = performance.now();
   const elapsed = () => Math.round(performance.now() - started);
+  const headers: Record<string, string> = { 'x-api-key': config.TIVE_API_KEY };
+  // A JSON content type with an empty body is a 400 on Fastify, so a bodiless POST sends none.
+  if (body !== undefined) headers['content-type'] = 'application/json';
   try {
-    const response = await fetch(webhookUrl(config.API_URL), {
+    const response = await fetch(url, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-api-key': config.TIVE_API_KEY },
+      headers,
       body,
       // fetch would replay x-api-key to whatever origin a redirect names.
       redirect: 'error',
@@ -72,4 +75,8 @@ export async function sendPayload(body: string, config: Config): Promise<SendRes
   } catch (err) {
     return { outcome: 'failed', detail: failureDetail(err, config.REQUEST_TIMEOUT_MS), durationMs: elapsed() };
   }
+}
+
+export function sendPayload(body: string, config: Config): Promise<SendResult> {
+  return postJson(webhookUrl(config.API_URL), body, config);
 }
