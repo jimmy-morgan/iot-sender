@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { AUTH, SENDER_PASSWORD } from './auth-header.js';
+import { AUTH, followRedirect, SENDER_PASSWORD } from './auth-header.js';
 import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { FORM_DEFAULTS } from '../src/mock-tive.js';
@@ -63,13 +63,14 @@ function form(overrides: Record<string, string> = {}): string {
   return new URLSearchParams({ ...defaults, ...overrides }).toString();
 }
 
-function submit(overrides: Record<string, string> = {}) {
-  return app!.inject({
+async function submit(overrides: Record<string, string> = {}) {
+  const response = await app!.inject({
     method: 'POST',
     url: '/send',
     headers: { ...AUTH, 'content-type': 'application/x-www-form-urlencoded' },
     payload: form(overrides),
   });
+  return followRedirect(app!, response);
 }
 
 afterEach(async () => {

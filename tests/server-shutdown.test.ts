@@ -74,6 +74,8 @@ async function startSender(apiPath = '') {
         'content-type': 'application/x-www-form-urlencoded',
       },
       body: new URLSearchParams({ deviceId: '863257063350583', deviceName: 'A571992', latitude: '40.8', longitude: '-73.8' }),
+      // The finished send answers 303 to its result page; following it would need the server that just exited.
+      redirect: 'manual',
     });
   const signal = async (...signals: NodeJS.Signals[]) => {
     for (const name of signals) {
@@ -98,8 +100,8 @@ describe('server shutdown', () => {
     await sender.signal(name);
 
     const response = await inFlight;
-    expect(response.status).toBe(200);
-    expect(await response.text()).toContain('accepted');
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toMatch(/^\/\?result=[0-9a-f-]{36}$/);
     expect(await sender.exited).toBe(0);
     expect(await refused(sender.url)).toBe(true);
   });
@@ -110,7 +112,7 @@ describe('server shutdown', () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
     await sender.signal('SIGTERM', 'SIGTERM', 'SIGINT');
 
-    expect((await inFlight).status).toBe(200);
+    expect((await inFlight).status).toBe(303);
     expect(await sender.exited).toBe(0);
   });
 

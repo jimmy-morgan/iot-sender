@@ -193,6 +193,10 @@ curl -s -X POST -H "x-api-key: $API_KEY" http://localhost:3000/api/quarantine/<u
 
 The page's job lookups, readings and quarantine lists count against the same rate-limit bucket as its sends.
 
+## Refreshing a result
+
+Every button posts a form. The server runs the action, keeps the finished page for 30 minutes (the latest 100, in memory), and answers `303 See Other` to `/?result=<id>`. Refreshing that page shows the same result again without sending anything; after a restart or 30 minutes it says the result is no longer kept. Pages that report invalid input redirect the same way and keep their 4xx status.
+
 ## Access
 
 The app holds an API key and can push bursts of up to 200 readings, so every page and form post sits behind HTTP Basic auth with one shared password (`SENDER_PASSWORD`; the user name is ignored). The password is compared as a SHA-256 digest in constant time. `/health` stays open for the host's health check. Because browsers resend Basic credentials automatically, a form on another site could otherwise post through the app, so a POST whose `Sec-Fetch-Site` isn't `same-origin` (or whose `Origin` names another host) is refused with 403; clients that send neither header, such as curl, are unaffected. Use a long random password: there is no lockout, and anyone who has the password can send with the app's key.

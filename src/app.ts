@@ -7,6 +7,7 @@ import type { Config } from './config.js';
 import { createInspectClient, JOB_ID_PATTERN, waitForJob, type InspectClient } from './inspect.js';
 import { buildTivePayload, FORM_DEFAULTS, formInput, getPreset, parseForm, type FormInput } from './mock-tive.js';
 import { BURST_CONCURRENCY, BURST_MAX, countOutcomes, sendAndFollow, sendConcurrently, summarizeBurst, type RunDeps } from './runs.js';
+import { RESULT_ID_PATTERN, ResultStore } from './results.js';
 import { EXPECTATIONS, judgeSample, loadSamples, sampleBody, type Sample } from './samples.js';
 import { apiUrl, sendPayload as realSendPayload, webhookUrl } from './send.js';
 import { generateTrip, parseTripInput, TRIP_DEFAULTS, tripInput, tripShipmentId, type TripOptions } from './trip.js';
@@ -118,6 +119,12 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
     return reply.code(status).type('text/html; charset=utf-8').header('cache-control', 'no-store').send(html);
   };
 
+  // Post/Redirect/Get: a finished send redirects to a page that shows it, so refreshing never sends again.
+  // Input errors redirect too, and their page keeps its 4xx/5xx status.
+  const results = new ResultStore<{ status: number; model: Model }>(now);
+  const showResult = (reply: FastifyReply, model: Model, status = 200) =>
+    reply.code(303).header('location', `/?result=${results.put({ status, model })}`).send();
+
   async function jobView(jobId: string, seenJobs: string[]): Promise<JobView> {
     const result = await waitForJob(jobId, { getJob: inspect.getJob, sleep, now });
     if (!result.ok) return { unavailable: result.detail };
@@ -143,10 +150,16 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
         seenJobs = [...seen.filter((id) => id !== result.jobId), result.jobId].slice(-SEEN_JOBS_KEPT);
       }
     }
-    return page(reply, 200, { values, preset, result, job, lastBody: body, seenJobs, sentJson: prettyJson(body) });
+    return showResult(reply, { values, preset, result, job, lastBody: body, seenJobs, sentJson: prettyJson(body) });
   }
 
   app.get<{ Querystring: Record<string, unknown> }>('/', (request, reply) => {
+    const resultId = text(request.query.result);
+    if (resultId !== '') {
+      const stored = RESULT_ID_PATTERN.test(resultId) ? results.get(resultId) : undefined;
+      if (stored) return page(reply, stored.status, stored.model);
+      return page(reply, 200, { seenJobs: [], notice: 'That result is no longer kept; nothing was sent again.' });
+    }
     const preset = presetName(request.query.preset);
     return page(reply, 200, { values: { ...(getPreset(preset)?.values ?? FORM_DEFAULTS) }, preset, seenJobs: [] });
   });
@@ -166,40 +179,40 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
     const preset = presetName(fields.preset);
     const seenJobs = parseSeenJobs(fields.seenJobs);
     const lastBody = text(fields.lastBody);
-    if (lastBody.trim() === '') return page(reply, 400, { values, preset, seenJobs, notice: 'Nothing to resend' });
+    if (lastBody.trim() === '') return showResult(reply, { values, preset, seenJobs, notice: 'Nothing to resend' }, 400);
     return sendAndRender(reply, lastBody, values, preset, seenJobs);
   });
 
   app.post('/samples', async (_request, reply) => {
     const sampleList = samples();
-    if (!sampleList.ok) return page(reply, 500, {});
+    if (!sampleList.ok) return showResult(reply, {}, 500);
     const items = await sendAndFollow(sampleList.samples.map(sampleBody), runDeps);
     const rows = sampleList.samples.map((sample, index) => {
       const item = items[index]!;
       const expectation = EXPECTATIONS[sample.name];
       return { sample, expectation, item, verdict: judgeSample(expectation, item) };
     });
-    return page(reply, 200, { sampleRun: { rows } });
+    return showResult(reply, { sampleRun: { rows } });
   });
 
   app.post('/trip', async (request, reply) => {
     const tripValues = tripInput(request.body);
     const parsed = parseTripInput(tripValues, now());
-    if (!parsed.ok) return page(reply, 400, { tripValues, tripErrors: parsed.errors });
+    if (!parsed.ok) return showResult(reply, { tripValues, tripErrors: parsed.errors }, 400);
     const payloads = generateTrip(parsed.options, now());
     const items = await sendAndFollow(payloads.map((payload) => JSON.stringify(payload)), runDeps);
     const counts = countOutcomes(items);
     const shipmentId = tripShipmentId(parsed.options.seed);
     const shipment =
       counts.stored + counts.duplicate > 0 ? await inspect.listShipmentReadings(shipmentId, SHIPMENT_READINGS) : undefined;
-    return page(reply, 200, { tripValues, tripRun: { options: parsed.options, shipmentId, items, counts, shipment } });
+    return showResult(reply, { tripValues, tripRun: { options: parsed.options, shipmentId, items, counts, shipment } });
   });
 
   app.post('/burst', async (request, reply) => {
     const burstCount = text((request.body as Record<string, unknown> | undefined)?.burstCount).trim();
     const count = Number(burstCount);
     if (burstCount === '' || !Number.isInteger(count) || count < 1 || count > BURST_MAX) {
-      return page(reply, 400, { burstCount, burstError: `Count must be a whole number from 1 to ${BURST_MAX}` });
+      return showResult(reply, { burstCount, burstError: `Count must be a whole number from 1 to ${BURST_MAX}` }, 400);
     }
     const options: TripOptions = {
       deviceId: BURST_DEVICE_ID,
@@ -217,14 +230,14 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
     const results = await sendConcurrently(bodies, runDeps.send, BURST_CONCURRENCY);
     const summary = summarizeBurst(results, Math.round(performance.now() - started));
     const otherDetail = results.find((result) => result.status !== 202 && result.status !== 429)?.detail;
-    return page(reply, 200, { burstCount, burst: { summary, otherDetail } });
+    return showResult(reply, { burstCount, burst: { summary, otherDetail } });
   });
 
   app.post<{ Params: { uuid: string } }>('/quarantine/:uuid/replay', async (request, reply) => {
     const { uuid } = request.params;
     const result = await inspect.replayQuarantined(uuid);
     const job = result.outcome === 'accepted' && result.jobId ? await jobView(result.jobId, []) : undefined;
-    return page(reply, 200, { replay: { uuid, result, job } });
+    return showResult(reply, { replay: { uuid, result, job } });
   });
 
   app.get('/health', () => ({ status: 'ok' }));

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { AUTH, SENDER_PASSWORD } from './auth-header.js';
+import { AUTH, followRedirect, SENDER_PASSWORD } from './auth-header.js';
 import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { FORM_DEFAULTS } from '../src/mock-tive.js';
@@ -106,13 +106,14 @@ async function sender(fake: Fake = {}) {
   );
 }
 
-function post(url: string, fields: Record<string, string>) {
-  return app!.inject({
+async function post(url: string, fields: Record<string, string>) {
+  const response = await app!.inject({
     method: 'POST',
     url,
     headers: { ...AUTH, 'content-type': 'application/x-www-form-urlencoded' },
     payload: new URLSearchParams(fields).toString(),
   });
+  return followRedirect(app!, response);
 }
 
 const submit = (overrides: Record<string, string> = {}) => post('/send', { ...FORM_DEFAULTS, ...overrides });

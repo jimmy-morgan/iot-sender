@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AUTH, SENDER_PASSWORD } from './auth-header.js';
+import { AUTH, followRedirect, SENDER_PASSWORD } from './auth-header.js';
 import { buildApp } from '../src/app.js';
 import type { Config } from '../src/config.js';
 import type { InspectClient, InspectResult, JobStatus, Quarantined, Reading } from '../src/inspect.js';
@@ -88,13 +88,14 @@ async function start(result: SendResult | ((body: string) => SendResult) = ACCEP
   return { sendPayload, inspect };
 }
 
-function post(url: string, fields: Record<string, string>) {
-  return app!.inject({
+async function post(url: string, fields: Record<string, string>) {
+  const response = await app!.inject({
     method: 'POST',
     url,
     headers: { ...AUTH, 'content-type': 'application/x-www-form-urlencoded' },
     payload: new URLSearchParams(fields).toString(),
   });
+  return followRedirect(app!, response);
 }
 
 const submit = (overrides: Record<string, string> = {}) => post('/send', { ...FORM_DEFAULTS, ...overrides });
@@ -641,6 +642,54 @@ describe('sender app', () => {
       expect(response.body).toContain(detail);
       expect(inspect.getJob).not.toHaveBeenCalled();
     });
+  });
+
+  describe('Post/Redirect/Get', () => {
+    const rawPost = (url: string, payload: string) =>
+      app!.inject({ method: 'POST', url, headers: { ...AUTH, 'content-type': 'application/x-www-form-urlencoded' }, payload });
+
+    it.each<[string, string, number]>([
+      ['/send', new URLSearchParams(Object.entries(FORM_DEFAULTS).map(([k, v]) => [k, String(v ?? '')])).toString(), 200],
+      ['/resend', 'lastBody=%7B%7D', 200],
+      ['/resend', 'lastBody=', 400],
+      ['/samples', '', 200],
+      ['/trip', new URLSearchParams({ ...TRIP_DEFAULTS, tripReadings: '2', tripSeed: '7' }).toString(), 200],
+      ['/trip', new URLSearchParams({ ...TRIP_DEFAULTS, tripReadings: '999' }).toString(), 400],
+      ['/burst', 'burstCount=3', 200],
+      ['/burst', 'burstCount=0', 400],
+      [`/quarantine/019b4f2e-0000-7000-8000-0000000000aa/replay`, '', 200],
+    ])('answers POST %s (%s) with 303 to a result page that shows status %i', async (url, payload, status) => {
+      await start();
+      const response = await rawPost(url, payload);
+      expect(response.statusCode).toBe(303);
+      expect(response.headers.location).toMatch(/^\/\?result=[0-9a-f-]{36}$/);
+      const shown = await app!.inject({ method: 'GET', url: String(response.headers.location), headers: AUTH });
+      expect(shown.statusCode).toBe(status);
+      expect(shown.headers['cache-control']).toBe('no-store');
+    });
+
+    it('reloading a result page shows it again without sending anything', async () => {
+      const { sendPayload } = await start();
+      const response = await rawPost('/samples', '');
+      const sends = sendPayload.mock.calls.length;
+      expect(sends).toBeGreaterThan(0);
+      const first = await app!.inject({ method: 'GET', url: String(response.headers.location), headers: AUTH });
+      const second = await app!.inject({ method: 'GET', url: String(response.headers.location), headers: AUTH });
+      expect(second.body).toContain('Standard Temperature Shipment');
+      expect(second.body).toBe(first.body);
+      expect(sendPayload).toHaveBeenCalledTimes(sends);
+    });
+
+    it.each(['019b4f2e-0000-7000-8000-000000000000', 'not-an-id'])(
+      'says a result is gone for %s and sends nothing',
+      async (id) => {
+        const { sendPayload } = await start();
+        const response = await app!.inject({ method: 'GET', url: `/?result=${id}`, headers: AUTH });
+        expect(response.statusCode).toBe(200);
+        expect(response.body).toContain('That result is no longer kept; nothing was sent again.');
+        expect(sendPayload).not.toHaveBeenCalled();
+      },
+    );
   });
 
   it('links the API docs and both READMEs, opening in a new tab', async () => {
