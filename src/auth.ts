@@ -31,3 +31,27 @@ export function createPasswordGate(password: string) {
       .send('Password required');
   };
 }
+
+const SAFE_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD']);
+
+/** True when a browser says the request came from another site; requests without these headers (curl) pass. */
+export function isCrossSite(method: string, headers: Record<string, string | string[] | undefined>): boolean {
+  if (SAFE_METHODS.has(method)) return false;
+  const fetchSite = headers['sec-fetch-site'];
+  if (typeof fetchSite === 'string') return fetchSite !== 'same-origin' && fetchSite !== 'none';
+  const origin = headers.origin;
+  if (typeof origin !== 'string') return false;
+  try {
+    return new URL(origin).host !== headers.host;
+  } catch {
+    return true;
+  }
+}
+
+// The browser resends Basic credentials on any request to this host, so a form on another site could post
+// sends and bursts with the app's key unless cross-site posts are refused.
+export async function rejectCrossSite(request: FastifyRequest, reply: FastifyReply) {
+  if (isCrossSite(request.method, request.headers)) {
+    return reply.code(403).type('text/plain; charset=utf-8').send('Cross-site request refused');
+  }
+}

@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import fastifyFormbody from '@fastify/formbody';
 import fastifyHelmet from '@fastify/helmet';
 import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
-import { createPasswordGate } from './auth.js';
+import { createPasswordGate, rejectCrossSite } from './auth.js';
 import type { Config } from './config.js';
 import { createInspectClient, JOB_ID_PATTERN, waitForJob, type InspectClient } from './inspect.js';
 import { buildTivePayload, FORM_DEFAULTS, formInput, getPreset, parseForm, type FormInput } from './mock-tive.js';
@@ -70,6 +70,7 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
 
   const app = Fastify({ logger: true, bodyLimit: 16_384 });
   app.addHook('onRequest', createPasswordGate(config.SENDER_PASSWORD));
+  app.addHook('onRequest', rejectCrossSite);
   await app.register(fastifyFormbody);
   await app.register(fastifyHelmet, {
     contentSecurityPolicy: {

@@ -195,7 +195,7 @@ The page's job lookups, readings and quarantine lists count against the same rat
 
 ## Access
 
-The app holds an API key and can push bursts of up to 200 readings, so every page and form post sits behind HTTP Basic auth with one shared password (`SENDER_PASSWORD`; the user name is ignored). The password is compared as a SHA-256 digest in constant time. `/health` stays open for the host's health check. Use a long random password: there is no lockout, and anyone who has the password can send with the app's key.
+The app holds an API key and can push bursts of up to 200 readings, so every page and form post sits behind HTTP Basic auth with one shared password (`SENDER_PASSWORD`; the user name is ignored). The password is compared as a SHA-256 digest in constant time. `/health` stays open for the host's health check. Because browsers resend Basic credentials automatically, a form on another site could otherwise post through the app, so a POST whose `Sec-Fetch-Site` isn't `same-origin` (or whose `Origin` names another host) is refused with 403; clients that send neither header, such as curl, are unaffected. Use a long random password: there is no lockout, and anyone who has the password can send with the app's key.
 
 Every API key has its own rate-limit bucket. With the sender on its own key from `ADDITIONAL_API_KEYS`, its traffic, bursts included, can't spend the bucket real Tive deliveries use, and the key can be rotated or removed without touching Tive's. Point it only at a non-production API.
 

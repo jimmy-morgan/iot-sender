@@ -706,6 +706,38 @@ describe('sender app', () => {
       expect(inspect.listReadings).not.toHaveBeenCalled();
     });
 
+    it.each<[string, Record<string, string>]>([
+      ['Sec-Fetch-Site: cross-site', { 'sec-fetch-site': 'cross-site' }],
+      ['Sec-Fetch-Site: same-site', { 'sec-fetch-site': 'same-site' }],
+      ['an Origin from another host', { origin: 'https://evil.example' }],
+      ['a malformed Origin', { origin: 'null' }],
+    ])('refuses a POST with %s, even with the password', async (_name, headers) => {
+      const { sendPayload } = await start();
+      const response = await app!.inject({
+        method: 'POST',
+        url: '/burst',
+        headers: { ...AUTH, ...headers, 'content-type': 'application/x-www-form-urlencoded' },
+        payload: 'count=5',
+      });
+      expect(response.statusCode).toBe(403);
+      expect(sendPayload).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, Record<string, string>]>([
+      ['Sec-Fetch-Site: same-origin', { 'sec-fetch-site': 'same-origin' }],
+      ['an Origin matching the host', { origin: 'http://localhost:3001', host: 'localhost:3001' }],
+      ['no browser headers', {}],
+    ])('accepts a POST with %s', async (_name, headers) => {
+      await start();
+      const response = await app!.inject({
+        method: 'POST',
+        url: '/samples',
+        headers: { ...AUTH, ...headers, 'content-type': 'application/x-www-form-urlencoded' },
+        payload: '',
+      });
+      expect(response.statusCode).not.toBe(403);
+    });
+
     it('accepts any user name with the right password', async () => {
       await start();
       const response = await app!.inject({ method: 'GET', url: '/', headers: basic(`anyone:${SENDER_PASSWORD}`) });
