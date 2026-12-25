@@ -67,15 +67,13 @@ async function startSender(apiPath = '') {
   });
   const url = `http://127.0.0.1:${port}`;
   const send = () =>
-    fetch(`${url}/send`, {
+    fetch(`${url}/api/send`, {
       method: 'POST',
       headers: {
         authorization: `Basic ${Buffer.from(':shutdown-test-password').toString('base64')}`,
-        'content-type': 'application/x-www-form-urlencoded',
+        'content-type': 'application/json',
       },
-      body: new URLSearchParams({ deviceId: '863257063350583', deviceName: 'A571992', latitude: '40.8', longitude: '-73.8' }),
-      // The finished send answers 303 to its result page; following it would need the server that just exited.
-      redirect: 'manual',
+      body: JSON.stringify({ values: { deviceId: '863257063350583', deviceName: 'A571992', latitude: '40.8', longitude: '-73.8' } }),
     });
   const signal = async (...signals: NodeJS.Signals[]) => {
     for (const name of signals) {
@@ -100,8 +98,8 @@ describe('server shutdown', () => {
     await sender.signal(name);
 
     const response = await inFlight;
-    expect(response.status).toBe(303);
-    expect(response.headers.get('location')).toMatch(/^\/\?result=[0-9a-f-]{36}$/);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ result: { outcome: 'accepted', status: 202 } });
     expect(await sender.exited).toBe(0);
     expect(await refused(sender.url)).toBe(true);
   });
@@ -112,7 +110,7 @@ describe('server shutdown', () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
     await sender.signal('SIGTERM', 'SIGTERM', 'SIGINT');
 
-    expect((await inFlight).status).toBe(303);
+    expect((await inFlight).status).toBe(200);
     expect(await sender.exited).toBe(0);
   });
 

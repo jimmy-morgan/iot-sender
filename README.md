@@ -14,7 +14,7 @@ Deployed URL: https://iot-sender.onrender.com (sending to the API at https://iot
 | [Burst](#burst) | 1–200 distinct readings, 10 at a time | 202 / 429 / other counts and latency |
 | [Quarantine](#quarantine) | a replay of a quarantined payload | the latest 10 quarantined payloads and the replay outcome |
 
-The browser only talks to this server. The server builds the payloads, posts them to the API with the API key it holds, follows the jobs and renders the result. All API calls are made server-side; the key never reaches the browser. There is no client-side JavaScript.
+The UI is a small React + TypeScript app built with Vite and styled with Tailwind. It talks only to this app's Fastify server, which acts as a thin backend-for-frontend: it builds the payloads, posts them to the API with the API key it holds, and relays the job, readings and quarantine lookups. The key never reaches the browser, and the API needs no CORS. See [Architecture](#architecture).
 
 ## Setup
 
@@ -38,7 +38,7 @@ cp .env.example .env     # set API_KEY and SENDER_PASSWORD
 npm run build && npm start
 ```
 
-For development, run `npm run build -- --watch` beside `npm run dev`.
+For development with live reload, run `npm run dev` and open http://localhost:5173 (see [Development](#development)).
 
 `npm start` and `npm run dev` read `.env` if present; variables already set in the environment win.
 
@@ -52,6 +52,7 @@ For development, run `npm run build -- --watch` beside `npm run dev`.
 | `API_KEY` | Sent as `x-api-key`: the API's `TIVE_API_KEY`. Never shown or logged. |
 | `SENDER_PASSWORD` | The shared password the browser asks for, with any user name. Required; every route except `/health` needs it. |
 | `REQUEST_TIMEOUT_MS` | Per-request timeout in milliseconds (at least 1) |
+| `VITE_PORT`, `VITE_HOST` | Development only. Where `npm run dev` serves the live-reload page; default `localhost:5173` |
 
 An invalid or missing variable stops the server with exit code 1 and names the variable.
 
@@ -73,11 +74,11 @@ The form sends what is entered, unchecked, so wrong data reaches the API and its
 - A numeric field whose text parses as a finite number is sent as a JSON number. Any other non-blank text is sent as the string typed (`"abc"`, or `"91"` with its quotes). A blank numeric field is sent as `null` (`Temperature.Celsius: null`, `Humidity: null`, `Battery: null`, `Location.Latitude: null`).
 - A blank Timestamp uses the time you press Send, so each submit is a new reading. `EntryTimeUtc` is derived from the Timestamp when it is a valid number, otherwise from the time of Send.
 - Every other field (cellular, accelerometer, light, address, location method, accuracy, shipment) is a fixed value from the schema's example, unless a preset sets it.
-- The defaults are the example in `tive-incoming-schema.json`. **Reset to defaults** reloads them and clears the preset.
+- The defaults are the example in `tive-incoming-schema.json`. **Reset to defaults** puts them back and clears the preset.
 
 ### Presets
 
-The links at the top fill the form (`GET /?preset=<name>`); you still press **Send**. Values the form doesn't show are carried with the preset, so they still apply after you edit the visible fields.
+The preset buttons above the form fill it at once, without a page load; you still press **Send**. The chosen preset's name is sent with the form, and the server applies the values the form doesn't show, so they still apply after you edit the visible fields.
 
 | Preset | Fills | Expects |
 |---|---|---|
@@ -94,11 +95,11 @@ The links at the top fill the form (`GET /?preset=<name>`); you still press **Se
 
 ### Resend last payload
 
-After a send, **Resend last payload** posts the exact JSON that was just sent again, byte for byte. The JSON is carried in the page and sent server-side with the key. Resending an accepted payload shows the duplicate message below, and nothing new is stored.
+After a send, **Resend last payload** posts the exact JSON that was just sent again, byte for byte. The page keeps the JSON in memory and the server sends it with the key. Resending an accepted payload shows the duplicate message below, and nothing new is stored.
 
 ### Results
 
-The page keeps your values and shows the outcome and the JSON that was sent:
+Beside the form, the result panel shows a progress bar (Sent, Queued, Processing, outcome), the HTTP status, the round-trip time, the job ID, the stored reading's UUID and an outcome message, with tabs for the payload sent and both PAXAFE documents. The webhook answer:
 
 | Outcome | When | Detail |
 |---|---|---|
@@ -107,7 +108,7 @@ The page keeps your values and shows the outcome and the JSON that was sent:
 | `rejected` | any other HTTP response | the body's `error`, plus its `message` when present (for example `validation_failed: /Location/Latitude must be <= 90`) |
 | `failed` | timeout or network error | `timeout after N ms` or the error |
 
-After a 202 the server polls `GET /api/jobs/:job_id` every 300 ms for up to about 3 seconds and adds the job's outcome. The job ID covers the whole payload: a byte-identical resend gets the same job ID, while the same IMEI and timestamp with different values gets a new one.
+Sends answer as soon as the webhook does. After a 202 the page polls `GET /api/jobs/:job_id` through the server every 300 ms for up to 10 seconds, and a progress bar shows the job live: Sent, Queued, Processing, then the outcome. Starting another send stops the previous one's polling. The job ID covers the whole payload: a byte-identical resend gets the same job ID, while the same IMEI and timestamp with different values gets a new one.
 
 | Job outcome | Shown |
 |---|---|
@@ -116,7 +117,7 @@ After a 202 the server polls `GET /api/jobs/:job_id` every 300 ms for up to abou
 | `conflict` | `Conflict · a different reading for this device and timestamp is already stored; this one was quarantined · stored reading <uuid>` (amber) |
 | same job ID as a completed send on this page | `Duplicate: same job as the previous send, nothing new stored` (a Resend, or the same payload sent again while the API still keeps the job). Only `stored` and `duplicate` jobs are remembered, and reloading the page forgets them |
 | job `failed` | `Job failed: <reason>` |
-| not finished | `Still queued after 3 s` |
+| not finished | `Still waiting after 10 s` (or `active`) |
 | lookup failed | `Result unavailable: <reason>` (for example `rate_limited, Retry-After: 30`); the webhook result is still shown |
 
 ## Send all samples
@@ -168,20 +169,21 @@ Jobs are followed as for **Send all samples**. The results show counts (stored, 
 
 ## Quarantine
 
-The **Quarantine** section lists the latest 10 entries from `GET /api/quarantine`: stage (`validation`, `transform` or `conflict`), reason, IMEI, how many times the payload was received, when it was last received, and when it was replayed. Each expands to the stored body.
+The **Quarantine** section lists the latest 10 entries from `GET /api/quarantine`: stage (`validation`, `transform` or `conflict`), reason, IMEI, how many times the payload was received, when it was last received, and when it was replayed. Each opens to the stored body.
 
-**Replay** posts to this server, which calls `POST /api/quarantine/:uuid/replay` with the key, follows the replay's job and renders the outcome like a single send. A payload that is still invalid shows `rejected · 400` with the validation message; `404 not_found` and `409 not_replayable` are shown the same way. Conflicts are kept for review and have no Replay button.
+**Replay** asks this server to call `POST /api/quarantine/:uuid/replay` with the key; the page then follows the replay's job live, like a single send, and shows the PAXAFE tabs when it's stored. A payload that is still invalid shows `rejected · 400` with the validation message; `404 not_found` and `409 not_replayable` are shown the same way. Conflicts are kept for review and have no Replay button.
 
 ## Latest stored readings
 
-At the bottom, **Latest stored readings** lists the last 10 readings from `GET /api/readings`: device, time, temperature, coordinates, and when present the probe temperature, shipment ID and quality flags (for example `probe_temperature_sentinel`, `temperature_sentinel`, `temperature_from_fahrenheit`). Each expands to its PAXAFE JSON.
+At the bottom, **Latest stored readings** lists the last 10 readings from `GET /api/readings`: device, time, temperature, coordinates, and when present the probe temperature, shipment ID and quality flags (for example `probe_temperature_sentinel`, `temperature_sentinel`, `temperature_from_fahrenheit`). Temperatures outside the 2–8 °C cold-chain range are colored. Each opens to tabs with its PAXAFE sensor and location documents.
 
-## Viewing and downloading the PAXAFE JSON
+The quarantine and readings lists load again after every send, replay or run, and each has a **Refresh** button.
 
-Under each stored reading's PAXAFE documents (after a send, and in Latest stored readings) are links to the JSON the API stored:
+## Downloading the PAXAFE JSON
 
-- **View JSON** opens `/readings/<uuid>/paxafe.json` in a new tab: `{ "paxafe_sensor": …, "paxafe_location": … }`.
-- **Download JSON** saves the same file as `paxafe-<uuid>.json`.
+Under each stored reading's PAXAFE documents (after a send, and in Latest stored readings) are download links for the JSON the API stored. The tabs above them already show it:
+
+- **Download JSON** saves both documents as `paxafe-<uuid>.json`: `{ "paxafe_sensor": …, "paxafe_location": … }`.
 - **Download sensor** and **Download location** save one document each (`?doc=sensor` or `?doc=location`).
 
 The app fetches the reading from the API with its key, so the browser never sees the key.
@@ -203,19 +205,40 @@ curl -s -X POST -H "x-api-key: $API_KEY" http://localhost:3000/api/quarantine/<u
 
 The page's job lookups, readings and quarantine lists count against the same rate-limit bucket as its sends.
 
-## Refreshing a result
+## Architecture
 
-Every button posts a form. The server runs the action, keeps the finished page for 30 minutes (the latest 100, in memory), and answers `303 See Other` to `/?result=<id>`. Refreshing that page shows the same result again without sending anything; after a restart or 30 minutes it says the result is no longer kept. Pages that report invalid input redirect the same way and keep their 4xx status.
+```
+browser (React)  ──fetch──▶  iot-sender (Fastify)  ──x-api-key──▶  iot-api
+                  same origin, Basic auth           API key stays here
+```
+
+- `client/` is the React app: `App.tsx` lays out the page, and one component per section (`SendPanel`, `RunPanels`, `Inspect`). `job.ts` follows a job with an `AbortController`, so a new send or unmounting stops the old polling. There is no router or state library.
+- `src/` is the server. `app.ts` serves the built client from `dist/client` and these JSON routes:
+
+| Route | Does |
+|---|---|
+| `GET /api/config` | form defaults, presets, trip defaults, limits and links |
+| `POST /api/send` | builds a payload from `{ values, preset }`, posts it, answers `{ result, body }` without waiting for the job |
+| `POST /api/resend` | posts `{ body }` byte for byte |
+| `GET /api/jobs/:job_id`, `GET /api/readings`, `GET /api/readings/:uuid`, `GET /api/quarantine` | relays the API's answer; an API failure becomes 502 with its reason |
+| `POST /api/quarantine/:uuid/replay` | replays and answers the result |
+| `POST /api/samples`, `POST /api/trip`, `POST /api/burst` | run the batch server-side and answer the whole result |
+| `GET /readings/:uuid/paxafe.json` | the PAXAFE documents, inline or as a download |
+
+- `src/api-types.ts` holds the JSON shapes; the client imports it as types only, so no server code is bundled.
+- POST bodies must be JSON, which a cross-site form can't send without a CORS preflight; cross-site POSTs are refused as well (see [Access](#access)).
+- The page is served with a strict content security policy (`default-src 'self'`, no inline scripts or styles; the fonts are bundled). Bundles under `/assets/` are content-hashed and cached for a year; everything else is `no-store`.
+- A reload doesn't resend anything: every action is a `fetch` from a button.
 
 ## Access
 
-The app holds an API key and can push bursts of up to 200 readings, so every page and form post sits behind HTTP Basic auth with one shared password (`SENDER_PASSWORD`; the user name is ignored). The password is compared as a SHA-256 digest in constant time. `/health` stays open for the host's health check. Because browsers resend Basic credentials automatically, a form on another site could otherwise post through the app, so a POST whose `Sec-Fetch-Site` isn't `same-origin` (or whose `Origin` names another host) is refused with 403; clients that send neither header, such as curl, are unaffected. Use a long random password: there is no lockout, and anyone who has the password can send with the app's key.
+The app holds an API key and can push bursts of up to 200 readings, so the page, its assets and every API route sit behind HTTP Basic auth with one shared password (`SENDER_PASSWORD`; the user name is ignored). The password is compared as a SHA-256 digest in constant time. `/health` stays open for the host's health check. Because browsers resend Basic credentials automatically, a page on another site could otherwise post through the app, so a POST whose `Sec-Fetch-Site` isn't `same-origin` (or whose `Origin` names another host) is refused with 403; clients that send neither header, such as curl, are unaffected. Use a long random password: there is no lockout, and anyone who has the password can send with the app's key.
 
 The sender uses the API's one key, so its traffic, bursts included, shares the rate-limit bucket real Tive deliveries would use. Point it only at a non-production API.
 
 ## Docker
 
-The [Setup](#setup) commands build and run the image. The image is multi-stage on `node:26-slim`: it builds with dev dependencies, then runs `node dist/server.js` as the `node` user with production dependencies only, `dist/` and `samples/`. It sets `HOST=0.0.0.0` and `PORT=3001`; a platform's own `PORT` (Render's, for example) overrides it.
+The [Setup](#setup) commands build and run the image. The image is multi-stage on `node:26-slim`: it builds the server with `tsc` and the client with `vite build`, then runs `node dist/server.js` as the `node` user with production dependencies only, `dist/` (the server, and the client in `dist/client`) and `samples/`. React, Vite and Tailwind are build-time dependencies and aren't in the runtime image. It sets `HOST=0.0.0.0` and `PORT=3001`; a platform's own `PORT` (Render's, for example) overrides it.
 
 ## Deployment
 
@@ -239,10 +262,20 @@ With Docker only, run the tests in a Node 26 container. The anonymous `/app/node
 docker run --rm -v "$PWD":/app -v /app/node_modules -w /app node:26-slim sh -c 'npm ci && npm test'
 ```
 
-With Node 26 installed:
+With Node 26 installed, `npm run dev` starts both halves with live reload: the server restarts on changes under `src/` (`tsx watch`), and Vite serves the client on http://localhost:5173 with hot module replacement, keeping the page's state across edits. Vite proxies `/api` and `/readings` to the server on `PORT` (default 3001) and signs in with `SENDER_PASSWORD` from `.env`, so there's no password prompt while developing. The dev page is for your machine only: anyone who can reach port 5173 gets the server's access.
+
+The same in Docker, joined to the API's compose network and serving the dev page on port 3001:
 
 ```sh
-npm test          # no API needed (stubbed sender and a local HTTP test server)
+docker run --rm -it --network iot-api_default -p 127.0.0.1:3001:3001 -v "$PWD":/app -v /app/node_modules -w /app \
+  --env-file .env -e API_URL=http://api:3000 -e PUBLIC_API_URL=http://localhost:3000 \
+  -e PORT=3002 -e VITE_PORT=3001 -e VITE_HOST=0.0.0.0 node:26-slim sh -c 'npm ci && npm run dev'
+```
+
+Checks:
+
+```sh
+npm test          # server routes and client logic; no API needed (stubbed sender and a local HTTP test server)
 npm run typecheck
 npm run lint
 npm run build

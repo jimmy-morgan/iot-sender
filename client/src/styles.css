@@ -1,0 +1,34 @@
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'IBM Plex Sans Variable', system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+  /* A cold-storage palette: frost surfaces, slate ink, teal for "in range"; warm colors only for excursions. */
+  --color-frost: #f3f7fa;
+  --color-mist: #d5e0e8;
+  --color-ink: #14202b;
+  --color-muted: #4a5a68;
+  --color-cold: #0e7c86;
+  --color-cold-deep: #0a5f67;
+  --color-ice: #e3f2f3;
+  --color-glacier: #2f6f9f;
+  --color-glacier-soft: #e6eff7;
+  --color-excursion: #c2414f;
+  --color-excursion-soft: #fbeaec;
+  --color-warn: #a86a12;
+  --color-warn-soft: #fbf1df;
+  --color-steel: #5b6b79;
+  --color-steel-soft: #eceff2;
+}
+
+@layer base {
+  body {
+    @apply bg-frost font-sans text-ink antialiased;
+  }
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-cold;
+  }
+  code {
+    @apply font-mono text-[0.85em];
+  }
+}

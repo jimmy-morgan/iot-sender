@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { AUTH, followRedirect, SENDER_PASSWORD } from './auth-header.js';
+import { AUTH, SENDER_PASSWORD } from './auth-header.js';
 import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { FORM_DEFAULTS } from '../src/mock-tive.js';
@@ -58,20 +58,16 @@ async function sender(apiUrl: string, timeoutMs = 2000) {
   return app;
 }
 
-function form(overrides: Record<string, string> = {}): string {
-  const defaults = Object.fromEntries(Object.entries(FORM_DEFAULTS).map(([key, value]) => [key, String(value ?? '')]));
-  return new URLSearchParams({ ...defaults, ...overrides }).toString();
+function submit(overrides: Record<string, string> = {}) {
+  return app!.inject({
+    method: 'POST',
+    url: '/api/send',
+    headers: AUTH,
+    payload: { values: { ...FORM_DEFAULTS, ...overrides }, preset: '' },
+  });
 }
 
-async function submit(overrides: Record<string, string> = {}) {
-  const response = await app!.inject({
-    method: 'POST',
-    url: '/send',
-    headers: { ...AUTH, 'content-type': 'application/x-www-form-urlencoded' },
-    payload: form(overrides),
-  });
-  return followRedirect(app!, response);
-}
+const resultOf = (response: { json: <T>() => T }) => response.json<{ result: Record<string, unknown> }>().result;
 
 afterEach(async () => {
   received.length = 0;
@@ -83,13 +79,13 @@ afterEach(async () => {
 });
 
 describe('mock Tive sender web form acceptance', () => {
-  it('TC-21: the public form shows the defaults and a submit sends one generated Tive reading with the key', async () => {
+  it('TC-21: the form defaults are served and a send posts one generated Tive reading with the key', async () => {
     const url = await api((index) => json(202, { status: 'accepted', job_id: `tive-qa-${index}` }));
     await sender(url);
 
-    const page = await app!.inject({ method: 'GET', url: '/', headers: AUTH });
+    const page = await app!.inject({ method: 'GET', url: '/api/config', headers: AUTH });
     expect(page.statusCode).toBe(200);
-    expect(page.headers['content-type']).toContain('text/html');
+    expect(page.headers['content-type']).toContain('application/json');
     for (const value of ['863257063350583', 'A571992', '40.810562', '-73.879285']) {
       expect(page.body).toContain(value);
     }
@@ -116,10 +112,8 @@ describe('mock Tive sender web form acceptance', () => {
     expect(request!.body.EntryTimeEpoch).toBeLessThanOrEqual(after);
 
     expect(response.statusCode).toBe(200);
-    expect(response.body).toContain('accepted');
-    expect(response.body).toContain('202');
-    expect(response.body).toContain('tive-qa-0');
-    expect(response.body).toContain(String(request!.body.EntryTimeEpoch));
+    expect(resultOf(response)).toMatchObject({ outcome: 'accepted', status: 202, jobId: 'tive-qa-0' });
+    expect(response.json<{ body: string }>().body).toContain(String(request!.body.EntryTimeEpoch));
     expect(response.body).not.toContain(API_KEY);
   });
 
@@ -130,7 +124,7 @@ describe('mock Tive sender web form acceptance', () => {
     expect(received[0]!.url).toBe('/ingest/api/webhook/tive');
   });
 
-  it('TC-22: rejected, rate-limited and timed-out sends are shown on the page instead of failing the request', async () => {
+  it('TC-22: rejected, rate-limited and timed-out sends are answered as results instead of failing the request', async () => {
     const url = await api((index) => {
       if (index === 0) return json(400, { error: 'validation_failed', message: '/Location/Latitude must be <= 90' });
       if (index === 1) return json(401, { error: 'unauthorized' });
@@ -141,26 +135,23 @@ describe('mock Tive sender web form acceptance', () => {
 
     const rejected = await submit();
     expect(rejected.statusCode).toBe(200);
-    expect(rejected.body).toContain('rejected');
-    expect(rejected.body).toContain('400');
-    expect(rejected.body).toContain('validation_failed');
-    expect(rejected.body).toContain('/Location/Latitude');
-    expect(rejected.body).not.toContain('must be <= 90');
+    expect(resultOf(rejected)).toMatchObject({
+      outcome: 'rejected',
+      status: 400,
+      detail: 'validation_failed: /Location/Latitude must be <= 90',
+    });
 
     const unauthorized = await submit();
     expect(unauthorized.statusCode).toBe(200);
-    expect(unauthorized.body).toContain('rejected');
-    expect(unauthorized.body).toContain('unauthorized');
+    expect(resultOf(unauthorized)).toMatchObject({ outcome: 'rejected', status: 401, detail: 'unauthorized' });
 
     const limited = await submit();
     expect(limited.statusCode).toBe(200);
-    expect(limited.body).toContain('rate_limited');
-    expect(limited.body).toContain('Retry-After: 7');
+    expect(resultOf(limited)).toMatchObject({ outcome: 'rate_limited', status: 429, detail: 'Retry-After: 7' });
 
     const timedOut = await submit();
     expect(timedOut.statusCode).toBe(200);
-    expect(timedOut.body).toContain('failed');
-    expect(timedOut.body).toContain('timeout after 300 ms');
+    expect(resultOf(timedOut)).toMatchObject({ outcome: 'failed', detail: 'timeout after 300 ms' });
 
     expect(received).toHaveLength(4);
   });
@@ -193,6 +184,5 @@ describe('mock Tive sender web form acceptance', () => {
     expect(body.Humidity).toEqual({ Percentage: 0 });
     expect(body.Battery).toBeNull();
     expect(body.Location).toMatchObject({ Latitude: 95, Longitude: -73.879285 });
-    expect(sent.body).not.toContain('<script>qa</script>');
   });
 });

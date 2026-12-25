@@ -1,17 +1,39 @@
+import { existsSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import fastifyFormbody from '@fastify/formbody';
+import { fileURLToPath } from 'node:url';
 import fastifyHelmet from '@fastify/helmet';
+import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
+import type { AppConfig, BurstResponse, SampleRow, SendResponse, TripItem, TripResponse } from './api-types.js';
 import { createPasswordGate, rejectCrossSite } from './auth.js';
 import type { Config } from './config.js';
-import { createInspectClient, JOB_ID_PATTERN, UUID_PATTERN, waitForJob, type InspectClient } from './inspect.js';
-import { buildTivePayload, FORM_DEFAULTS, formInput, getPreset, parseForm, type FormInput } from './mock-tive.js';
-import { BURST_CONCURRENCY, BURST_MAX, countOutcomes, sendAndFollow, sendConcurrently, summarizeBurst, type RunDeps } from './runs.js';
-import { RESULT_ID_PATTERN, ResultStore } from './results.js';
+import { createInspectClient, UUID_PATTERN, type InspectClient, type InspectResult } from './inspect.js';
+import { buildTivePayload, FORM_DEFAULTS, formInput, getPreset, parseForm, PRESETS } from './mock-tive.js';
+import {
+  BURST_CONCURRENCY,
+  BURST_DEFAULT,
+  BURST_MAX,
+  countOutcomes,
+  itemOutcome,
+  sendAndFollow,
+  sendConcurrently,
+  summarizeBurst,
+  type RunDeps,
+  type RunItem,
+} from './runs.js';
 import { EXPECTATIONS, judgeSample, loadSamples, sampleBody, type Sample } from './samples.js';
 import { apiUrl, sendPayload as realSendPayload, webhookUrl } from './send.js';
-import { generateTrip, parseTripInput, TRIP_DEFAULTS, tripInput, tripShipmentId, type TripOptions } from './trip.js';
-import { renderPage, type JobView, type PageModel } from './views.js';
+import {
+  EXCURSION_THRESHOLD_C,
+  generateTrip,
+  MAX_INTERVAL_MINUTES,
+  MAX_TRIP_READINGS,
+  parseTripInput,
+  TRIP_DEFAULTS,
+  tripInput,
+  tripShipmentId,
+  type TripOptions,
+} from './trip.js';
 
 /** Overrides for tests. */
 export interface AppDeps {
@@ -20,62 +42,54 @@ export interface AppDeps {
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   loadSamples?: () => Sample[];
+  /** The built React client; `vite build` writes it next to the compiled server. */
+  clientDir?: string;
 }
 
 const LATEST_READINGS = 10;
 const LATEST_QUARANTINED = 10;
-const SEEN_JOBS_KEPT = 20;
 const SHIPMENT_READINGS = 50;
 export const BURST_DEVICE_ID = '356938035643809';
+
+export const README_LINKS = [
+  { label: 'API README', href: 'https://github.com/jimmy-morgan/iot-api#readme' },
+  { label: 'Sender README', href: 'https://github.com/jimmy-morgan/iot-sender#readme' },
+];
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
 
-function presetName(value: unknown): string {
-  return getPreset(value) ? text(value) : '';
+function fields(body: unknown): Record<string, unknown> {
+  return body !== null && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
 }
 
-/** The page's own record of job IDs whose job completed; it comes from the client, so only well-formed IDs are kept. */
-function parseSeenJobs(value: unknown): string[] {
-  return text(value)
-    .split(',')
-    .filter((id) => JOB_ID_PATTERN.test(id))
-    .slice(-SEEN_JOBS_KEPT);
+/** The HTTP status for an inspection failure: bad input stays 400, the API's 404 passes through, anything else is 502. */
+function failureStatus(detail: string): number {
+  if (detail.startsWith('invalid ')) return 400;
+  return detail.startsWith('404') ? 404 : 502;
 }
 
-export const PRETTY_JSON_MAX = 64 * 1024;
-export const PRETTY_JSON_MAX_DEPTH = 64;
-
-/** Deepest bracket nesting in the text, ignoring brackets inside strings. */
-export function jsonDepth(text: string): number {
-  let depth = 0;
-  let deepest = 0;
-  let inString = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (inString) {
-      if (c === '\\') i++;
-      else if (c === '"') inString = false;
-    } else if (c === '"') inString = true;
-    else if (c === '{' || c === '[') deepest = Math.max(deepest, ++depth);
-    else if (c === '}' || c === ']') depth--;
-  }
-  return deepest;
+function relay<T>(reply: FastifyReply, result: InspectResult<T>) {
+  return result.ok ? result.data : reply.code(failureStatus(result.detail)).send({ error: result.detail });
 }
 
-/**
- * Indented copy of the body. Indentation grows with nesting, so deeply nested input could indent into megabytes:
- * past the depth limit it stays as sent without being indented, and the output cap is a second limit.
- */
-export function prettyJson(body: string): string {
-  if (jsonDepth(body) > PRETTY_JSON_MAX_DEPTH) return body;
-  try {
-    const pretty = JSON.stringify(JSON.parse(body), null, 2);
-    return pretty.length <= PRETTY_JSON_MAX ? pretty : body;
-  } catch {
-    return body;
-  }
+function tripItem(item: RunItem): TripItem {
+  const payload = JSON.parse(item.body) as {
+    EntryTimeEpoch: number;
+    Temperature: { Celsius: number };
+    Location: { Latitude: number; Longitude: number; LocationMethod: string };
+  };
+  return {
+    timestampMs: payload.EntryTimeEpoch,
+    celsius: payload.Temperature.Celsius,
+    latitude: payload.Location.Latitude,
+    longitude: payload.Location.Longitude,
+    method: payload.Location.LocationMethod,
+    send: item.send,
+    job: item.job,
+    outcome: itemOutcome(item),
+  };
 }
 
 export async function buildApp(config: Config, deps: AppDeps = {}): Promise<FastifyInstance> {
@@ -83,8 +97,7 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
   const inspect = deps.inspect ?? createInspectClient(config);
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => delay(ms));
-  const target = webhookUrl(config.API_URL).href;
-  const docsUrl = apiUrl(config.PUBLIC_API_URL ?? config.API_URL, 'docs').href;
+  const clientDir = deps.clientDir ?? fileURLToPath(new URL('./client/', import.meta.url));
   // Read on use, so a missing samples file only disables Send all samples instead of stopping the server.
   const samples = (): { ok: true; samples: Sample[] } | { ok: false; detail: string } => {
     try {
@@ -98,13 +111,16 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
   const app = Fastify({ logger: true, bodyLimit: 16_384 });
   app.addHook('onRequest', createPasswordGate(config.SENDER_PASSWORD));
   app.addHook('onRequest', rejectCrossSite);
-  await app.register(fastifyFormbody);
   await app.register(fastifyHelmet, {
     contentSecurityPolicy: {
       useDefaults: false,
       directives: {
-        defaultSrc: ["'none'"],
-        styleSrc: ["'unsafe-inline'"],
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'"],
+        styleSrc: ["'self'"],
+        imgSrc: ["'self'", 'data:'],
+        connectSrc: ["'self'"],
+        objectSrc: ["'none'"],
         formAction: ["'self'"],
         frameAncestors: ["'none'"],
         baseUri: ["'none'"],
@@ -118,127 +134,130 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
   app.addHook('preClose', async () => {
     closing = true;
   });
-  app.addHook('onSend', async (_request, reply) => {
+  app.addHook('onSend', async (request, reply) => {
     if (closing) reply.header('connection', 'close');
+    // Everything but the content-hashed bundles is live data, so a browser must never reuse an older copy.
+    if (!request.url.startsWith('/assets/')) reply.header('cache-control', 'no-store');
   });
 
-  type Model = Omit<PageModel, 'target' | 'docsUrl' | 'queueDashboardUrl' | 'latest' | 'quarantine' | 'samples' | 'values' | 'tripValues'> &
-    Partial<Pick<PageModel, 'values' | 'tripValues'>>;
-  const page = async (reply: FastifyReply, status: number, model: Model) => {
-    const sampleList = samples();
-    const [latest, quarantine] = await Promise.all([
-      inspect.listReadings(LATEST_READINGS),
-      inspect.listQuarantine(LATEST_QUARANTINED),
-    ]);
-    const html = renderPage({
-      target,
-      docsUrl,
-      queueDashboardUrl: config.QUEUE_DASHBOARD_URL,
-      latest,
-      quarantine,
-      samples: sampleList.ok ? { count: sampleList.samples.length } : { error: sampleList.detail },
-      values: { ...FORM_DEFAULTS },
-      tripValues: { ...TRIP_DEFAULTS },
-      ...model,
+  if (existsSync(`${clientDir}/index.html`)) {
+    await app.register(fastifyStatic, {
+      root: clientDir,
+      setHeaders: (res, path) => {
+        if (path.includes('/assets/')) res.header('cache-control', 'public, max-age=31536000, immutable');
+      },
     });
-    // Each page shows live results, so a browser must never redisplay an older copy.
-    return reply.code(status).type('text/html; charset=utf-8').header('cache-control', 'no-store').send(html);
-  };
-
-  // Post/Redirect/Get: a finished send redirects to a page that shows it, so refreshing never sends again.
-  // Input errors redirect too, and their page keeps its 4xx/5xx status.
-  const results = new ResultStore<{ status: number; model: Model }>(now);
-  const showResult = (reply: FastifyReply, model: Model, status = 200) =>
-    reply.code(303).header('location', `/?result=${results.put({ status, model })}`).send();
-
-  async function jobView(jobId: string, seenJobs: string[]): Promise<JobView> {
-    const result = await waitForJob(jobId, { getJob: inspect.getJob, sleep, now });
-    if (!result.ok) return { unavailable: result.detail };
-    const status = result.data;
-    if (status.state !== 'completed') return { status };
-    if (seenJobs.includes(jobId)) return { status, repeat: true };
-    if (status.outcome === 'stored' && status.reading_uuid) {
-      return { status, reading: await inspect.getReading(status.reading_uuid) };
-    }
-    return { status };
+  } else {
+    app.get('/', (_request, reply) =>
+      reply.code(503).type('text/plain; charset=utf-8').send('The client is not built: run npm run build.'),
+    );
   }
 
-  /** Sends the JSON text as-is, follows its job, and renders the outcome with the form as submitted. */
-  async function sendAndRender(reply: FastifyReply, body: string, values: FormInput, preset: string, seen: string[]) {
-    const result = await sendPayload(body, config);
-    let job: JobView | undefined;
-    let seenJobs = seen;
-    if (result.outcome === 'accepted' && result.jobId) {
-      job = await jobView(result.jobId, seen);
-      // Only a completed job counts as seen, so a later "same job" message always means a first write happened.
-      const outcome = job.status?.state === 'completed' ? job.status.outcome : null;
-      if (outcome === 'stored' || outcome === 'duplicate') {
-        seenJobs = [...seen.filter((id) => id !== result.jobId), result.jobId].slice(-SEEN_JOBS_KEPT);
-      }
-    }
-    return showResult(reply, { values, preset, result, job, lastBody: body, seenJobs, sentJson: prettyJson(body) });
-  }
-
-  app.get<{ Querystring: Record<string, unknown> }>('/', (request, reply) => {
-    const resultId = text(request.query.result);
-    if (resultId !== '') {
-      const stored = RESULT_ID_PATTERN.test(resultId) ? results.get(resultId) : undefined;
-      if (stored) return page(reply, stored.status, stored.model);
-      return page(reply, 200, { seenJobs: [], notice: 'That result is no longer kept; nothing was sent again.' });
-    }
-    const preset = presetName(request.query.preset);
-    return page(reply, 200, { values: { ...(getPreset(preset)?.values ?? FORM_DEFAULTS) }, preset, seenJobs: [] });
-  });
-
-  app.post('/send', async (request, reply) => {
-    const fields = (request.body ?? {}) as Record<string, unknown>;
-    const values = formInput(fields);
-    const preset = presetName(fields.preset);
-    // Compact JSON has no newlines, so carrying it through a form field for Resend can't alter it.
-    const body = JSON.stringify(buildTivePayload(parseForm(values), now(), getPreset(preset)?.overrides));
-    return sendAndRender(reply, body, values, preset, parseSeenJobs(fields.seenJobs));
-  });
-
-  app.post('/resend', async (request, reply) => {
-    const fields = (request.body ?? {}) as Record<string, unknown>;
-    const values = formInput(fields);
-    const preset = presetName(fields.preset);
-    const seenJobs = parseSeenJobs(fields.seenJobs);
-    const lastBody = text(fields.lastBody);
-    if (lastBody.trim() === '') return showResult(reply, { values, preset, seenJobs, notice: 'Nothing to resend' }, 400);
-    return sendAndRender(reply, lastBody, values, preset, seenJobs);
-  });
-
-  app.post('/samples', async (_request, reply) => {
+  app.get('/api/config', (): AppConfig => {
     const sampleList = samples();
-    if (!sampleList.ok) return showResult(reply, {}, 500);
+    return {
+      target: webhookUrl(config.API_URL).href,
+      docsUrl: apiUrl(config.PUBLIC_API_URL ?? config.API_URL, 'docs').href,
+      queueDashboardUrl: config.QUEUE_DASHBOARD_URL ?? null,
+      readmeLinks: README_LINKS,
+      formDefaults: { ...FORM_DEFAULTS },
+      presets: Object.entries(PRESETS).map(([name, preset]) => ({
+        name,
+        label: preset.label,
+        expects: preset.expects,
+        note: preset.note ?? null,
+        values: { ...preset.values },
+      })),
+      tripDefaults: { ...TRIP_DEFAULTS },
+      samples: sampleList.ok ? { count: sampleList.samples.length } : { error: sampleList.detail },
+      limits: {
+        burstDefault: BURST_DEFAULT,
+        burstMax: BURST_MAX,
+        burstConcurrency: BURST_CONCURRENCY,
+        maxTripReadings: MAX_TRIP_READINGS,
+        maxIntervalMinutes: MAX_INTERVAL_MINUTES,
+        excursionThresholdC: EXCURSION_THRESHOLD_C,
+      },
+    };
+  });
+
+  // Sends answer as soon as the webhook does; the client follows the job through /api/jobs/:job_id.
+  app.post('/api/send', async (request): Promise<SendResponse> => {
+    const body = fields(request.body);
+    const values = formInput(fields(body.values));
+    const preset = getPreset(body.preset);
+    const payload = JSON.stringify(buildTivePayload(parseForm(values), now(), preset?.overrides));
+    return { result: await sendPayload(payload, config), body: payload };
+  });
+
+  app.post('/api/resend', async (request, reply) => {
+    const payload = text(fields(request.body).body);
+    if (payload.trim() === '') return reply.code(400).send({ error: 'Nothing to resend' });
+    return { result: await sendPayload(payload, config), body: payload } satisfies SendResponse;
+  });
+
+  app.get<{ Params: { job_id: string } }>('/api/jobs/:job_id', async (request, reply) =>
+    relay(reply, await inspect.getJob(request.params.job_id)),
+  );
+
+  app.get('/api/readings', async (_request, reply) => relay(reply, await inspect.listReadings(LATEST_READINGS)));
+
+  app.get<{ Params: { uuid: string } }>('/api/readings/:uuid', async (request, reply) =>
+    relay(reply, await inspect.getReading(request.params.uuid)),
+  );
+
+  app.get('/api/quarantine', async (_request, reply) => relay(reply, await inspect.listQuarantine(LATEST_QUARANTINED)));
+
+  app.post<{ Params: { uuid: string } }>('/api/quarantine/:uuid/replay', async (request) => ({
+    result: await inspect.replayQuarantined(request.params.uuid),
+  }));
+
+  app.post('/api/samples', async (_request, reply) => {
+    const sampleList = samples();
+    if (!sampleList.ok) return reply.code(500).send({ error: sampleList.detail });
     const items = await sendAndFollow(sampleList.samples.map(sampleBody), runDeps);
-    const rows = sampleList.samples.map((sample, index) => {
+    const rows: SampleRow[] = sampleList.samples.map((sample, index) => {
       const item = items[index]!;
       const expectation = EXPECTATIONS[sample.name];
-      return { sample, expectation, item, verdict: judgeSample(expectation, item) };
+      return {
+        name: sample.name,
+        description: sample.description,
+        expected: expectation?.note ?? null,
+        send: item.send,
+        job: item.job,
+        outcome: itemOutcome(item),
+        verdict: judgeSample(expectation, item),
+      };
     });
-    return showResult(reply, { sampleRun: { rows } });
+    return { rows };
   });
 
-  app.post('/trip', async (request, reply) => {
-    const tripValues = tripInput(request.body);
-    const parsed = parseTripInput(tripValues, now());
-    if (!parsed.ok) return showResult(reply, { tripValues, tripErrors: parsed.errors }, 400);
+  app.post('/api/trip', async (request, reply) => {
+    const parsed = parseTripInput(tripInput(request.body), now());
+    if (!parsed.ok) return reply.code(400).send({ errors: parsed.errors });
     const payloads = generateTrip(parsed.options, now());
-    const items = await sendAndFollow(payloads.map((payload) => JSON.stringify(payload)), runDeps);
+    const items = await sendAndFollow(
+      payloads.map((payload) => JSON.stringify(payload)),
+      runDeps,
+    );
     const counts = countOutcomes(items);
     const shipmentId = tripShipmentId(parsed.options.seed);
     const shipment =
-      counts.stored + counts.duplicate > 0 ? await inspect.listShipmentReadings(shipmentId, SHIPMENT_READINGS) : undefined;
-    return showResult(reply, { tripValues, tripRun: { options: parsed.options, shipmentId, items, counts, shipment } });
+      counts.stored + counts.duplicate > 0 ? await inspect.listShipmentReadings(shipmentId, SHIPMENT_READINGS) : null;
+    return {
+      seed: parsed.options.seed,
+      shipmentId,
+      items: items.map(tripItem),
+      counts,
+      shipment: shipment && (shipment.ok ? { count: shipment.data.readings.length } : { error: shipment.detail }),
+    } satisfies TripResponse;
   });
 
-  app.post('/burst', async (request, reply) => {
-    const burstCount = text((request.body as Record<string, unknown> | undefined)?.burstCount).trim();
-    const count = Number(burstCount);
-    if (burstCount === '' || !Number.isInteger(count) || count < 1 || count > BURST_MAX) {
-      return showResult(reply, { burstCount, burstError: `Count must be a whole number from 1 to ${BURST_MAX}` }, 400);
+  app.post('/api/burst', async (request, reply) => {
+    const raw = fields(request.body).count;
+    const count = typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : raw;
+    if (typeof count !== 'number' || !Number.isInteger(count) || count < 1 || count > BURST_MAX) {
+      return reply.code(400).send({ error: `Count must be a whole number from 1 to ${BURST_MAX}` });
     }
     const options: TripOptions = {
       deviceId: BURST_DEVICE_ID,
@@ -254,22 +273,15 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
     const bodies = generateTrip(options, now()).map((payload) => JSON.stringify(payload));
     const started = performance.now();
     const results = await sendConcurrently(bodies, runDeps.send, BURST_CONCURRENCY);
-    const summary = summarizeBurst(results, Math.round(performance.now() - started));
-    const otherDetail = results.find((result) => result.status !== 202 && result.status !== 429)?.detail;
-    return showResult(reply, { burstCount, burst: { summary, otherDetail } });
-  });
-
-  app.post<{ Params: { uuid: string } }>('/quarantine/:uuid/replay', async (request, reply) => {
-    const { uuid } = request.params;
-    const result = await inspect.replayQuarantined(uuid);
-    const job = result.outcome === 'accepted' && result.jobId ? await jobView(result.jobId, []) : undefined;
-    return showResult(reply, { replay: { uuid, result, job } });
+    return {
+      summary: summarizeBurst(results, Math.round(performance.now() - started)),
+      otherDetail: results.find((result) => result.status !== 202 && result.status !== 429)?.detail ?? null,
+    } satisfies BurstResponse;
   });
 
   app.get<{ Params: { uuid: string }; Querystring: Record<string, unknown> }>(
     '/readings/:uuid/paxafe.json',
     async (request, reply) => {
-      reply.header('cache-control', 'no-store');
       const { uuid } = request.params;
       if (!UUID_PATTERN.test(uuid)) return reply.code(400).send({ error: 'invalid reading uuid' });
       const doc = text(request.query.doc);
@@ -277,9 +289,7 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
         return reply.code(400).send({ error: 'doc must be sensor or location' });
       }
       const reading = await inspect.getReading(uuid);
-      if (!reading.ok) {
-        return reply.code(reading.detail.startsWith('404') ? 404 : 502).send({ error: reading.detail });
-      }
+      if (!reading.ok) return reply.code(failureStatus(reading.detail)).send({ error: reading.detail });
       const payloads = reading.data.payloads;
       if (!payloads) return reply.code(404).send({ error: 'no PAXAFE JSON stored for this reading' });
       const body =
