@@ -45,9 +45,31 @@ function parseSeenJobs(value: unknown): string[] {
 }
 
 export const PRETTY_JSON_MAX = 64 * 1024;
+export const PRETTY_JSON_MAX_DEPTH = 64;
 
-/** Indented copy of the body; deeply nested input can indent into megabytes, so above the cap it stays as sent. */
+/** Deepest bracket nesting in the text, ignoring brackets inside strings. */
+export function jsonDepth(text: string): number {
+  let depth = 0;
+  let deepest = 0;
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (c === '\\') i++;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === '{' || c === '[') deepest = Math.max(deepest, ++depth);
+    else if (c === '}' || c === ']') depth--;
+  }
+  return deepest;
+}
+
+/**
+ * Indented copy of the body. Indentation grows with nesting, so deeply nested input could indent into megabytes:
+ * past the depth limit it stays as sent without being indented, and the output cap is a second limit.
+ */
 export function prettyJson(body: string): string {
+  if (jsonDepth(body) > PRETTY_JSON_MAX_DEPTH) return body;
   try {
     const pretty = JSON.stringify(JSON.parse(body), null, 2);
     return pretty.length <= PRETTY_JSON_MAX ? pretty : body;
