@@ -53,6 +53,7 @@ For development with live reload, run `npm run dev` and open http://localhost:51
 | `SENDER_PASSWORD` | The shared password the browser asks for, with any user name. Required; every route except `/health` needs it. |
 | `REQUEST_TIMEOUT_MS` | Per-request timeout in milliseconds (at least 1) |
 | `VITE_PORT`, `VITE_HOST` | Development only. Where `npm run dev` serves the live-reload page; default `localhost:5173` |
+| `DEV_PROXY_SIGN_IN` | Development only. `true` lets the dev proxy sign in with `SENDER_PASSWORD` even when `VITE_HOST` isn't loopback; use it only behind a loopback-only port |
 
 An invalid or missing variable stops the server with exit code 1 and names the variable.
 
@@ -262,14 +263,14 @@ With Docker only, run the tests in a Node 26 container. The anonymous `/app/node
 docker run --rm -v "$PWD":/app -v /app/node_modules -w /app node:26-slim sh -c 'npm ci && npm test'
 ```
 
-With Node 26 installed, `npm run dev` starts both halves with live reload: the server restarts on changes under `src/` (`tsx watch`), and Vite serves the client on http://localhost:5173 with hot module replacement, keeping the page's state across edits. Vite proxies `/api` and `/readings` to the server on `PORT` (default 3001) and signs in with `SENDER_PASSWORD` from `.env`, so there's no password prompt while developing. The dev page is for your machine only: anyone who can reach port 5173 gets the server's access.
+With Node 26 installed, `npm run dev` starts both halves with live reload: the server restarts on changes under `src/` (`tsx watch`), and Vite serves the client on http://localhost:5173 with hot module replacement, keeping the page's state across edits. Vite proxies `/api` and `/readings` to the server on `PORT` (default 3001) and signs in with `SENDER_PASSWORD` from `.env`, so there's no password prompt while developing. It signs in only while Vite listens on loopback; with any other `VITE_HOST` the browser asks for the password as usual, unless you set `DEV_PROXY_SIGN_IN=true`, which is safe only when nothing but your machine can reach the port.
 
-The same in Docker, joined to the API's compose network and serving the dev page on port 3001:
+The same in Docker, joined to the API's compose network and serving the dev page on port 3001. Vite has to listen on all interfaces inside the container, so the port is published on 127.0.0.1 only and `DEV_PROXY_SIGN_IN=true` opts back in to the proxy's sign-in:
 
 ```sh
 docker run --rm -it --network iot-api_default -p 127.0.0.1:3001:3001 -v "$PWD":/app -v /app/node_modules -w /app \
   --env-file .env -e API_URL=http://api:3000 -e PUBLIC_API_URL=http://localhost:3000 \
-  -e PORT=3002 -e VITE_PORT=3001 -e VITE_HOST=0.0.0.0 node:26-slim sh -c 'npm ci && npm run dev'
+  -e PORT=3002 -e VITE_PORT=3001 -e VITE_HOST=0.0.0.0 -e DEV_PROXY_SIGN_IN=true node:26-slim sh -c 'npm ci && npm run dev'
 ```
 
 Checks:

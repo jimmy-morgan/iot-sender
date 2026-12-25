@@ -6,17 +6,21 @@ import { defineConfig, loadEnv } from 'vite';
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   const target = `http://localhost:${env.PORT ?? 3001}`;
-  // In development the proxy signs in with SENDER_PASSWORD from .env, so hot reloads never stop at a password prompt.
-  const headers = env.SENDER_PASSWORD
-    ? { authorization: `Basic ${Buffer.from(`dev:${env.SENDER_PASSWORD}`).toString('base64')}` }
-    : undefined;
+  const host = env.VITE_HOST ?? 'localhost';
+  // The proxy signs in with SENDER_PASSWORD so hot reloads never stop at a password prompt, but only where nobody else
+  // can reach the dev server: on loopback, or behind a loopback-only port mapping the caller vouches for.
+  const signIn = ['localhost', '127.0.0.1', '::1'].includes(host) || env.DEV_PROXY_SIGN_IN === 'true';
+  const headers =
+    signIn && env.SENDER_PASSWORD
+      ? { authorization: `Basic ${Buffer.from(`dev:${env.SENDER_PASSWORD}`).toString('base64')}` }
+      : undefined;
   return {
     root: 'client',
     plugins: [react(), tailwindcss()],
     build: { outDir: '../dist/client', emptyOutDir: true },
     server: {
       port: Number(env.VITE_PORT ?? 5173),
-      host: env.VITE_HOST ?? 'localhost',
+      host,
       proxy: { '/api': { target, headers }, '/readings': { target, headers } },
     },
   };
