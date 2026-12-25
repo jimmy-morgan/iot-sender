@@ -11,17 +11,24 @@ export class ConfigError extends Error {
 
 const nonBlank = z.string().refine((value) => value.trim() !== '');
 
+const httpUrl = z.string().refine((value) => {
+  try {
+    return ['http:', 'https:'].includes(new URL(value).protocol);
+  } catch {
+    return false;
+  }
+});
+
 const schema = z.object({
   HOST: nonBlank,
   PORT: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(1).max(65535)),
-  API_URL: z.string().refine((value) => {
-    try {
-      return ['http:', 'https:'].includes(new URL(value).protocol);
-    } catch {
-      return false;
-    }
-  }),
-  TIVE_API_KEY: nonBlank,
+  API_URL: httpUrl,
+  // For links the browser follows, when API_URL is a name only this server can resolve (http://api:3000 in compose).
+  PUBLIC_API_URL: httpUrl.optional(),
+  // The API's Bull Board is off in deployment, so its link is shown only where one is configured.
+  QUEUE_DASHBOARD_URL: httpUrl.optional(),
+  API_KEY: nonBlank,
+  SENDER_PASSWORD: nonBlank,
   REQUEST_TIMEOUT_MS: z
     .string()
     .regex(/^\d+$/)

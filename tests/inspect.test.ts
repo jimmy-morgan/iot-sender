@@ -35,7 +35,8 @@ const config = (API_URL: string): Config => ({
   HOST: '127.0.0.1',
   PORT: 3001,
   API_URL,
-  TIVE_API_KEY: 'secret',
+  API_KEY: 'secret',
+  SENDER_PASSWORD: 'password',
   REQUEST_TIMEOUT_MS: 2000,
 });
 

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AUTH, SENDER_PASSWORD } from './auth-header.js';
 import { buildApp } from '../src/app.js';
 import type { Config } from '../src/config.js';
 import type { InspectClient, InspectResult, JobStatus, Quarantined, Reading } from '../src/inspect.js';
@@ -15,7 +16,8 @@ const config: Config = {
   HOST: '127.0.0.1',
   PORT: 3001,
   API_URL: 'http://api.test',
-  TIVE_API_KEY: 'app-test-secret-key',
+  API_KEY: 'app-test-secret-key',
+  SENDER_PASSWORD,
   REQUEST_TIMEOUT_MS: 5000,
 };
 
@@ -90,7 +92,7 @@ function post(url: string, fields: Record<string, string>) {
   return app!.inject({
     method: 'POST',
     url,
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    headers: { ...AUTH, 'content-type': 'application/x-www-form-urlencoded' },
     payload: new URLSearchParams(fields).toString(),
   });
 }
@@ -107,9 +109,10 @@ function hiddenValue(html: string, name: string): string {
 describe('sender app', () => {
   it('serves the public form with every default, the presets and the latest readings, without the key', async () => {
     await start();
-    const response = await app!.inject({ method: 'GET', url: '/' });
+    const response = await app!.inject({ method: 'GET', url: '/', headers: AUTH });
     expect(response.statusCode).toBe(200);
     expect(response.headers['content-type']).toBe('text/html; charset=utf-8');
+    expect(response.headers['cache-control']).toBe('no-store');
     for (const [field, value] of Object.entries(FORM_DEFAULTS)) {
       expect(response.body).toContain(`name="${field}" value="${value}"`);
     }
@@ -120,12 +123,12 @@ describe('sender app', () => {
     expect(response.body).toContain('A571992 (863257063350583) · 2025-12-23T12:00:00Z · 5 °C · 40.810562, -73.879285');
     expect(response.body).toContain('http://api.test/api/webhook/tive');
     expect(response.body).not.toContain('Resend last payload');
-    expect(response.body).not.toContain(config.TIVE_API_KEY);
+    expect(response.body).not.toContain(config.API_KEY);
   });
 
   it('sets the content security policy', async () => {
     await start();
-    const response = await app!.inject({ method: 'GET', url: '/' });
+    const response = await app!.inject({ method: 'GET', url: '/', headers: AUTH });
     expect(response.headers['content-security-policy']).toBe(
       "default-src 'none';style-src 'unsafe-inline';form-action 'self';frame-ancestors 'none';base-uri 'none'",
     );
@@ -148,7 +151,7 @@ describe('sender app', () => {
     expect(response.body).toContain('&quot;EntryTimeEpoch&quot;: 1766491200000');
     expect(response.body).toContain('Resend last payload');
     expect(hiddenValue(response.body, 'lastBody')).toBe(expected.replaceAll('"', '&quot;'));
-    expect(response.body).not.toContain(config.TIVE_API_KEY);
+    expect(response.body).not.toContain(config.API_KEY);
   });
 
   it.each<[SendResult, string, string]>([
@@ -193,7 +196,7 @@ describe('sender app', () => {
   describe('presets', () => {
     it.each(Object.entries(PRESETS))('fills the form for %s and says what it expects', async (name, preset) => {
       await start();
-      const response = await app!.inject({ method: 'GET', url: `/?preset=${name}` });
+      const response = await app!.inject({ method: 'GET', url: `/?preset=${name}`, headers: AUTH });
       expect(response.statusCode).toBe(200);
       for (const [field, value] of Object.entries(preset.values)) {
         expect(response.body).toContain(`name="${field}" value="${value}"`);
@@ -204,7 +207,7 @@ describe('sender app', () => {
 
     it.each(['unknown', 'constructor', 'toString', 'a&preset=b'])('shows the default form for preset=%s', async (name) => {
       await start();
-      const response = await app!.inject({ method: 'GET', url: `/?preset=${name}` });
+      const response = await app!.inject({ method: 'GET', url: `/?preset=${name}`, headers: AUTH });
       expect(response.statusCode).toBe(200);
       for (const [field, value] of Object.entries(FORM_DEFAULTS)) {
         expect(response.body).toContain(`name="${field}" value="${value}"`);
@@ -327,21 +330,21 @@ describe('sender app', () => {
   describe('latest stored readings', () => {
     it('shows an empty list', async () => {
       await start(ACCEPTED, stubInspect({ listReadings: vi.fn(async () => ({ ok: true as const, data: { readings: [] } })) }));
-      const response = await app!.inject({ method: 'GET', url: '/' });
+      const response = await app!.inject({ method: 'GET', url: '/', headers: AUTH });
       expect(response.body).toContain('No readings stored yet.');
     });
 
     it('shows why readings are unavailable', async () => {
       const listReadings = vi.fn(async () => ({ ok: false as const, detail: '503 service_unavailable' }));
       await start(ACCEPTED, stubInspect({ listReadings }));
-      const response = await app!.inject({ method: 'GET', url: '/' });
+      const response = await app!.inject({ method: 'GET', url: '/', headers: AUTH });
       expect(response.body).toContain('Readings unavailable: 503 service_unavailable');
     });
 
     it('shows a reading without a fix and missing values', async () => {
       const reading = { ...READING, temperature: null, latitude: null, longitude: null, location: null, payloads: null };
       await start(ACCEPTED, stubInspect({ listReadings: vi.fn(async () => ({ ok: true as const, data: { readings: [reading] } })) }));
-      const response = await app!.inject({ method: 'GET', url: '/' });
+      const response = await app!.inject({ method: 'GET', url: '/', headers: AUTH });
       expect(response.body).toContain('A571992 (863257063350583) · 2025-12-23T12:00:00Z · – · no fix');
     });
 
@@ -399,7 +402,7 @@ describe('sender app', () => {
         ACCEPTED,
         stubInspect({ listReadings: vi.fn(async () => ({ ok: true as const, data: { readings: [reading, withProbe] } })) }),
       );
-      const response = await app!.inject({ method: 'GET', url: '/' });
+      const response = await app!.inject({ method: 'GET', url: '/', headers: AUTH });
       expect(response.body).toContain(
         '5 °C · 40.810562, -73.879285 · shipment INV-45678/VACCINE-BATCH · flags: probe_temperature_sentinel, temperature_from_fahrenheit',
       );
@@ -428,7 +431,7 @@ describe('sender app', () => {
       expect(response.body).toContain('<td>Vaccine Shipment Checkpoint</td>');
       expect(response.body).toContain('probe 327.67 is a sentinel → probe_temperature null, flag probe_temperature_sentinel');
       expect(response.body).toContain('<td>400 rejected</td>');
-      expect(response.body).not.toContain(config.TIVE_API_KEY);
+      expect(response.body).not.toContain(config.API_KEY);
     });
 
     it('passes samples the API reports already stored and fails a stored sample the API rejects', async () => {
@@ -452,7 +455,7 @@ describe('sender app', () => {
           throw new Error('ENOENT: no such file');
         },
       });
-      expect((await app.inject({ method: 'GET', url: '/' })).body).toContain('Samples unavailable: ENOENT: no such file');
+      expect((await app.inject({ method: 'GET', url: '/', headers: AUTH })).body).toContain('Samples unavailable: ENOENT: no such file');
       const response = await post('/samples', {});
       expect(response.statusCode).toBe(500);
       expect(sendPayload).not.toHaveBeenCalled();
@@ -585,7 +588,7 @@ describe('sender app', () => {
         ),
       });
       await start(ACCEPTED, inspect);
-      const response = await app!.inject({ method: 'GET', url: '/' });
+      const response = await app!.inject({ method: 'GET', url: '/', headers: AUTH });
       expect(inspect.listQuarantine).toHaveBeenCalledWith(10);
       expect(response.body).toContain(
         'validation · validation_failed: /Location/Latitude must be &lt;= 90 · 863257063350583 · received 3× · last 2026-12-24T11:00:00.000Z',
@@ -599,15 +602,15 @@ describe('sender app', () => {
 
     it('shows an empty or unavailable quarantine', async () => {
       await start(ACCEPTED, stubInspect({ listQuarantine: listing() }));
-      expect((await app!.inject({ method: 'GET', url: '/' })).body).toContain('Nothing quarantined.');
+      expect((await app!.inject({ method: 'GET', url: '/', headers: AUTH })).body).toContain('Nothing quarantined.');
       await app!.close();
       await start(ACCEPTED, stubInspect({ listQuarantine: vi.fn(async () => ({ ok: false as const, detail: '404 not_found' })) }));
-      expect((await app!.inject({ method: 'GET', url: '/' })).body).toContain('Quarantine unavailable: 404 not_found');
+      expect((await app!.inject({ method: 'GET', url: '/', headers: AUTH })).body).toContain('Quarantine unavailable: 404 not_found');
     });
 
     it('marks a replayed item', async () => {
       await start(ACCEPTED, stubInspect({ listQuarantine: listing(item({ replayed_at: '2026-12-24T12:00:00.000Z', replay_job_id: JOB_ID })) }));
-      const response = await app!.inject({ method: 'GET', url: '/' });
+      const response = await app!.inject({ method: 'GET', url: '/', headers: AUTH });
       expect(response.body).toContain(`replayed 2026-12-24T12:00:00.000Z (${JOB_ID})`);
     });
 
@@ -621,7 +624,7 @@ describe('sender app', () => {
       expect(response.body).toContain(`Replay of ${QUARANTINE_UUID}:`);
       expect(response.body).toContain('accepted · 202 · 84 ms');
       expect(response.body).toContain(`stored · reading ${READING_UUID}`);
-      expect(response.body).not.toContain(config.TIVE_API_KEY);
+      expect(response.body).not.toContain(config.API_KEY);
     });
 
     it.each<[SendResult, string]>([
@@ -640,10 +643,73 @@ describe('sender app', () => {
     });
   });
 
-  it('answers /health', async () => {
+  it('links the API docs and both READMEs, opening in a new tab', async () => {
+    await start();
+    const { body } = await app!.inject({ method: 'GET', url: '/', headers: AUTH });
+    for (const href of [
+      'http://api.test/docs',
+      'https://github.com/jimmy-morgan/iot-api#readme',
+      'https://github.com/jimmy-morgan/iot-sender#readme',
+    ]) {
+      expect(body).toContain(`<a href="${href}" target="_blank" rel="noopener noreferrer">`);
+    }
+  });
+
+  it('links the docs at PUBLIC_API_URL when API_URL is only reachable from the server', async () => {
+    app = await buildApp({ ...config, API_URL: 'http://api:3000', PUBLIC_API_URL: 'http://localhost:3000' }, { inspect: stubInspect() });
+    const { body } = await app.inject({ method: 'GET', url: '/', headers: AUTH });
+    expect(body).toContain('<a href="http://localhost:3000/docs"');
+    expect(body).not.toContain('http://api:3000/docs');
+  });
+
+  it('links the queue dashboard only when QUEUE_DASHBOARD_URL is set', async () => {
+    await start();
+    expect((await app!.inject({ method: 'GET', url: '/', headers: AUTH })).body).not.toContain('Queue dashboard');
+    await app!.close();
+    const dashboard = 'http://localhost:3000/admin/queues/queue/tive-webhooks';
+    app = await buildApp({ ...config, QUEUE_DASHBOARD_URL: dashboard }, { inspect: stubInspect() });
+    const { body } = await app.inject({ method: 'GET', url: '/', headers: AUTH });
+    expect(body).toContain(`<a href="${dashboard}" target="_blank" rel="noopener noreferrer">Queue dashboard</a>`);
+  });
+
+  it('answers /health without the password', async () => {
     await start();
     const response = await app!.inject({ method: 'GET', url: '/health' });
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({ status: 'ok' });
+  });
+
+  describe('password', () => {
+    const basic = (credentials: string) => ({ authorization: `Basic ${Buffer.from(credentials).toString('base64')}` });
+
+    it.each<[string, Record<string, string>]>([
+      ['no credentials', {}],
+      ['a wrong password', basic('reviewer:wrong')],
+      ['the password as the user name', basic(`${SENDER_PASSWORD}:`)],
+      ['no separator', basic(SENDER_PASSWORD)],
+      ['a non-Basic scheme', { authorization: `Bearer ${SENDER_PASSWORD}` }],
+    ])('asks for it on %s, before anything is sent or read', async (_name, headers) => {
+      const inspect = stubInspect();
+      const { sendPayload } = await start(ACCEPTED, inspect);
+      for (const request of [
+        { method: 'GET' as const, url: '/' },
+        { method: 'POST' as const, url: '/burst', payload: 'count=5' },
+      ]) {
+        const response = await app!.inject({
+          ...request,
+          headers: { ...headers, 'content-type': 'application/x-www-form-urlencoded' },
+        });
+        expect(response.statusCode).toBe(401);
+        expect(response.headers['www-authenticate']).toBe('Basic realm="iot-sender", charset="UTF-8"');
+      }
+      expect(sendPayload).not.toHaveBeenCalled();
+      expect(inspect.listReadings).not.toHaveBeenCalled();
+    });
+
+    it('accepts any user name with the right password', async () => {
+      await start();
+      const response = await app!.inject({ method: 'GET', url: '/', headers: basic(`anyone:${SENDER_PASSWORD}`) });
+      expect(response.statusCode).toBe(200);
+    });
   });
 });

@@ -4,7 +4,7 @@
 
 Mock Tive sender: a small web app that generates Tive webhook payloads, sends them to the Integration API (`iot-api`), and shows the API's answer, what the worker did with each payload, the quarantine and the latest stored readings.
 
-Deployed URL: _TBD_
+Deployed URL: _TBD_. The browser asks for a shared password (any user name), sent along with the API key.
 
 | Action | Sends | Shows |
 |---|---|---|
@@ -18,15 +18,27 @@ The browser only talks to this server. The server builds the payloads, posts the
 
 ## Setup
 
-Requires Node 26 and a running Integration API (see the `iot-api` README: `docker compose up`).
+Needs a running Integration API (see the `iot-api` README: `docker compose up`) with a key for this app in its `ADDITIONAL_API_KEYS`, for example `sender=<key>`. The key Tive itself sends won't work here: it can only post readings, so every job, reading and quarantine view would answer 403.
+
+**Use Docker.** It is the only requirement. The code targets Node 26, which most machines don't have yet, and the image brings its own:
+
+```sh
+docker build -t iot-sender .
+docker run --rm -p 3001:3001 -e API_URL=http://host.docker.internal:3000 -e API_KEY=<sender key> \
+  -e SENDER_PASSWORD=<choose one> -e REQUEST_TIMEOUT_MS=5000 iot-sender
+```
+
+Then open http://localhost:3001 and enter the password with any user name.
+
+With Node 26 installed natively:
 
 ```sh
 npm ci
-cp .env.example .env     # set TIVE_API_KEY to one of the API's keys
+cp .env.example .env     # set API_KEY and SENDER_PASSWORD
 npm run build && npm start
 ```
 
-Then open http://localhost:3001. For development, run `npm run build -- --watch` beside `npm run dev`.
+For development, run `npm run build -- --watch` beside `npm run dev`.
 
 `npm start` and `npm run dev` read `.env` if present; variables already set in the environment win.
 
@@ -35,7 +47,10 @@ Then open http://localhost:3001. For development, run `npm run build -- --watch`
 | `HOST` | Listen address; `0.0.0.0` makes the app reachable from other machines and is required in a container |
 | `PORT` | Listen port (for example `3001`; Render injects its own) |
 | `API_URL` | Integration API base URL, `http:` or `https:`. A path prefix is kept: `https://host/ingest` posts to `https://host/ingest/api/webhook/tive` |
-| `TIVE_API_KEY` | Sent as `x-api-key`; must be one of the API's keys (preferably one from its `ADDITIONAL_API_KEYS`, see [below](#the-app-is-public)). Never shown or logged. |
+| `QUEUE_DASHBOARD_URL` | Optional. Adds a *Queue dashboard* link to the API's Bull Board, for example `http://localhost:3000/admin/queues/queue/tive-webhooks`. Leave unset where the board is off (it is on Render); the link would only 404 |
+| `PUBLIC_API_URL` | Optional. The API's URL as the browser reaches it, for the API docs link; defaults to `API_URL`. Set it when `API_URL` only resolves from the server, such as `http://api:3000` on a compose network |
+| `API_KEY` | Sent as `x-api-key`; must be a key from the API's `ADDITIONAL_API_KEYS`, since the API's own Tive key can't read results. Never shown or logged. |
+| `SENDER_PASSWORD` | The shared password the browser asks for, with any user name. Required; every route except `/health` needs it. |
 | `REQUEST_TIMEOUT_MS` | Per-request timeout in milliseconds (at least 1) |
 
 An invalid or missing variable stops the server with exit code 1 and names the variable.
@@ -166,30 +181,27 @@ At the bottom, **Latest stored readings** lists the last 10 readings from `GET /
 The same API endpoints the page uses, with the same key (see the `iot-api` README):
 
 ```sh
-curl -s -H "x-api-key: $TIVE_API_KEY" http://localhost:3000/api/jobs/tive-<64 hex>
-curl -s -H "x-api-key: $TIVE_API_KEY" 'http://localhost:3000/api/readings?limit=10'
-curl -s -H "x-api-key: $TIVE_API_KEY" http://localhost:3000/api/readings/<uuid>
-curl -s -H "x-api-key: $TIVE_API_KEY" 'http://localhost:3000/api/devices/863257063350583/readings'
-curl -s -H "x-api-key: $TIVE_API_KEY" 'http://localhost:3000/api/shipments/INV-45678%2FVACCINE-BATCH/readings?limit=50'
-curl -s -H "x-api-key: $TIVE_API_KEY" 'http://localhost:3000/api/quarantine?limit=20'
-curl -s -H "x-api-key: $TIVE_API_KEY" http://localhost:3000/api/quarantine/<uuid>
-curl -s -X POST -H "x-api-key: $TIVE_API_KEY" http://localhost:3000/api/quarantine/<uuid>/replay
+curl -s -H "x-api-key: $API_KEY" http://localhost:3000/api/jobs/tive-<64 hex>
+curl -s -H "x-api-key: $API_KEY" 'http://localhost:3000/api/readings?limit=10'
+curl -s -H "x-api-key: $API_KEY" http://localhost:3000/api/readings/<uuid>
+curl -s -H "x-api-key: $API_KEY" 'http://localhost:3000/api/devices/863257063350583/readings'
+curl -s -H "x-api-key: $API_KEY" 'http://localhost:3000/api/shipments/INV-45678%2FVACCINE-BATCH/readings?limit=50'
+curl -s -H "x-api-key: $API_KEY" 'http://localhost:3000/api/quarantine?limit=20'
+curl -s -H "x-api-key: $API_KEY" http://localhost:3000/api/quarantine/<uuid>
+curl -s -X POST -H "x-api-key: $API_KEY" http://localhost:3000/api/quarantine/<uuid>/replay
 ```
 
 The page's job lookups, readings and quarantine lists count against the same rate-limit bucket as its sends.
 
-## The app is public
+## Access
 
-There is no login. Anyone who can reach the app can push readings into the pipeline, including bursts of up to 200, signed with the key it holds, and their sends count against that key's rate-limit bucket. Every API key has its own bucket, so give the sender its own key: add one to the API's `ADDITIONAL_API_KEYS` and set it as this app's `TIVE_API_KEY`. Then the sender's traffic, bursts included, can't spend the bucket real Tive deliveries use, and the key can be rotated or removed without touching Tive's. Point it only at a non-production API.
+The app holds an API key and can push bursts of up to 200 readings, so every page and form post sits behind HTTP Basic auth with one shared password (`SENDER_PASSWORD`; the user name is ignored). The password is compared as a SHA-256 digest in constant time. `/health` stays open for the host's health check. Use a long random password: there is no lockout, and anyone who has the password can send with the app's key.
+
+Every API key has its own rate-limit bucket. With the sender on its own key from `ADDITIONAL_API_KEYS`, its traffic, bursts included, can't spend the bucket real Tive deliveries use, and the key can be rotated or removed without touching Tive's. Point it only at a non-production API.
 
 ## Docker
 
-```sh
-docker build -t iot-sender .
-docker run --rm -p 3001:3001 -e API_URL=http://host.docker.internal:3000 -e TIVE_API_KEY=... -e REQUEST_TIMEOUT_MS=5000 iot-sender
-```
-
-The image is multi-stage on `node:26-slim`: it builds with dev dependencies, then runs `node dist/server.js` as the `node` user with production dependencies only, `dist/` and `samples/`. It sets `HOST=0.0.0.0` and `PORT=3001`; a platform's own `PORT` (Render's, for example) overrides it.
+The [Setup](#setup) commands build and run the image. The image is multi-stage on `node:26-slim`: it builds with dev dependencies, then runs `node dist/server.js` as the `node` user with production dependencies only, `dist/` and `samples/`. It sets `HOST=0.0.0.0` and `PORT=3001`; a platform's own `PORT` (Render's, for example) overrides it.
 
 ## Deployment
 
@@ -198,13 +210,22 @@ The API repo's Render Blueprint (`render.yaml` in `iot-api`) deploys this app as
 | Variable | Value |
 |---|---|
 | `API_URL` | the API service's public URL |
-| `TIVE_API_KEY` | a key from the API's `ADDITIONAL_API_KEYS` |
+| `API_KEY` | a key from the API's `ADDITIONAL_API_KEYS` |
+| `SENDER_PASSWORD` | generated by the Blueprint; read it from the service's environment tab |
 | `REQUEST_TIMEOUT_MS` | `10000` (free instances can be slow to wake) |
 | `HOST`, `PORT` | leave unset: the image sets `HOST=0.0.0.0`, and Render injects `PORT` |
 
 Render checks `GET /health`.
 
 ## Development
+
+With Docker only, run the tests in a Node 26 container. The anonymous `/app/node_modules` volume keeps its Linux packages out of your checkout:
+
+```sh
+docker run --rm -v "$PWD":/app -v /app/node_modules -w /app node:26-slim sh -c 'npm ci && npm test'
+```
+
+With Node 26 installed:
 
 ```sh
 npm test          # no API needed (stubbed sender and a local HTTP test server)

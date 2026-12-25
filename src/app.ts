@@ -2,12 +2,13 @@ import { setTimeout as delay } from 'node:timers/promises';
 import fastifyFormbody from '@fastify/formbody';
 import fastifyHelmet from '@fastify/helmet';
 import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
+import { createPasswordGate } from './auth.js';
 import type { Config } from './config.js';
 import { createInspectClient, JOB_ID_PATTERN, waitForJob, type InspectClient } from './inspect.js';
 import { buildTivePayload, FORM_DEFAULTS, formInput, getPreset, parseForm, type FormInput } from './mock-tive.js';
 import { BURST_CONCURRENCY, BURST_MAX, countOutcomes, sendAndFollow, sendConcurrently, summarizeBurst, type RunDeps } from './runs.js';
 import { EXPECTATIONS, judgeSample, loadSamples, sampleBody, type Sample } from './samples.js';
-import { sendPayload as realSendPayload, webhookUrl } from './send.js';
+import { apiUrl, sendPayload as realSendPayload, webhookUrl } from './send.js';
 import { generateTrip, parseTripInput, TRIP_DEFAULTS, tripInput, tripShipmentId, type TripOptions } from './trip.js';
 import { renderPage, type JobView, type PageModel } from './views.js';
 
@@ -56,6 +57,7 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => delay(ms));
   const target = webhookUrl(config.API_URL).href;
+  const docsUrl = apiUrl(config.PUBLIC_API_URL ?? config.API_URL, 'docs').href;
   // Read on use, so a missing samples file only disables Send all samples instead of stopping the server.
   const samples = (): { ok: true; samples: Sample[] } | { ok: false; detail: string } => {
     try {
@@ -67,6 +69,7 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
   const runDeps: RunDeps = { send: (body) => sendPayload(body, config), getJob: inspect.getJob, sleep, now };
 
   const app = Fastify({ logger: true, bodyLimit: 16_384 });
+  app.addHook('onRequest', createPasswordGate(config.SENDER_PASSWORD));
   await app.register(fastifyFormbody);
   await app.register(fastifyHelmet, {
     contentSecurityPolicy: {
@@ -91,7 +94,7 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
     if (closing) reply.header('connection', 'close');
   });
 
-  type Model = Omit<PageModel, 'target' | 'latest' | 'quarantine' | 'samples' | 'values' | 'tripValues'> &
+  type Model = Omit<PageModel, 'target' | 'docsUrl' | 'queueDashboardUrl' | 'latest' | 'quarantine' | 'samples' | 'values' | 'tripValues'> &
     Partial<Pick<PageModel, 'values' | 'tripValues'>>;
   const page = async (reply: FastifyReply, status: number, model: Model) => {
     const sampleList = samples();
@@ -101,6 +104,8 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
     ]);
     const html = renderPage({
       target,
+      docsUrl,
+      queueDashboardUrl: config.QUEUE_DASHBOARD_URL,
       latest,
       quarantine,
       samples: sampleList.ok ? { count: sampleList.samples.length } : { error: sampleList.detail },
@@ -108,7 +113,8 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
       tripValues: { ...TRIP_DEFAULTS },
       ...model,
     });
-    return reply.code(status).type('text/html; charset=utf-8').send(html);
+    // Each page shows live results, so a browser must never redisplay an older copy.
+    return reply.code(status).type('text/html; charset=utf-8').header('cache-control', 'no-store').send(html);
   };
 
   async function jobView(jobId: string, seenJobs: string[]): Promise<JobView> {

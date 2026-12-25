@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
+import { AUTH, SENDER_PASSWORD } from './auth-header.js';
 import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { FORM_DEFAULTS } from '../src/mock-tive.js';
@@ -101,7 +102,7 @@ async function fakeApi(fake: Fake = {}): Promise<string> {
 async function sender(fake: Fake = {}) {
   const apiUrl = await fakeApi(fake);
   app = await buildApp(
-    loadConfig({ HOST: '127.0.0.1', PORT: '3001', API_URL: apiUrl, TIVE_API_KEY: API_KEY, REQUEST_TIMEOUT_MS: '2000' }),
+    loadConfig({ HOST: '127.0.0.1', PORT: '3001', API_URL: apiUrl, API_KEY: API_KEY, SENDER_PASSWORD, REQUEST_TIMEOUT_MS: '2000' }),
   );
 }
 
@@ -109,7 +110,7 @@ function post(url: string, fields: Record<string, string>) {
   return app!.inject({
     method: 'POST',
     url,
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    headers: { ...AUTH, 'content-type': 'application/x-www-form-urlencoded' },
     payload: new URLSearchParams(fields).toString(),
   });
 }
@@ -234,7 +235,7 @@ describe('sender form sends unchecked input and shows the stored result', () => 
     const sent: Record<string, Posted> = {};
     const pages: Record<string, string> = {};
     for (const [name, [label, expects, filled]] of Object.entries(expectations)) {
-      const form = await app!.inject({ method: 'GET', url: `/?preset=${name}` });
+      const form = await app!.inject({ method: 'GET', url: `/?preset=${name}`, headers: AUTH });
       expect(form.statusCode).toBe(200);
       expect(form.body).toContain(`<a href="/?preset=${name}">${label}</a>`);
       expect(form.body).toMatch(new RegExp(`Preset: ${label.replace(/[()]/g, '\\$&')}\\. Expects [^<]*${expects}`));

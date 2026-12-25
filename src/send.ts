@@ -48,7 +48,7 @@ export async function retryAfter(response: Response): Promise<string> {
 export async function postJson(url: URL, body: string | undefined, config: Config): Promise<SendResult> {
   const started = performance.now();
   const elapsed = () => Math.round(performance.now() - started);
-  const headers: Record<string, string> = { 'x-api-key': config.TIVE_API_KEY };
+  const headers: Record<string, string> = { 'x-api-key': config.API_KEY };
   // A JSON content type with an empty body is a 400 on Fastify, so a bodiless POST sends none.
   if (body !== undefined) headers['content-type'] = 'application/json';
   try {

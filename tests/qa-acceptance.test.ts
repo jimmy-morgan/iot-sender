@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
+import { AUTH, SENDER_PASSWORD } from './auth-header.js';
 import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { FORM_DEFAULTS } from '../src/mock-tive.js';
@@ -49,7 +50,8 @@ async function sender(apiUrl: string, timeoutMs = 2000) {
     HOST: '127.0.0.1',
     PORT: '3001',
     API_URL: apiUrl,
-    TIVE_API_KEY: API_KEY,
+    API_KEY: API_KEY,
+    SENDER_PASSWORD,
     REQUEST_TIMEOUT_MS: String(timeoutMs),
   });
   app = await buildApp(config);
@@ -65,7 +67,7 @@ function submit(overrides: Record<string, string> = {}) {
   return app!.inject({
     method: 'POST',
     url: '/send',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    headers: { ...AUTH, 'content-type': 'application/x-www-form-urlencoded' },
     payload: form(overrides),
   });
 }
@@ -84,7 +86,7 @@ describe('mock Tive sender web form acceptance', () => {
     const url = await api((index) => json(202, { status: 'accepted', job_id: `tive-qa-${index}` }));
     await sender(url);
 
-    const page = await app!.inject({ method: 'GET', url: '/' });
+    const page = await app!.inject({ method: 'GET', url: '/', headers: AUTH });
     expect(page.statusCode).toBe(200);
     expect(page.headers['content-type']).toContain('text/html');
     for (const value of ['863257063350583', 'A571992', '40.810562', '-73.879285']) {

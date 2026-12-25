@@ -65,7 +65,7 @@ export function createInspectClient(config: Config): InspectClient {
   async function get<T>(path: string): Promise<InspectResult<T>> {
     try {
       const response = await fetch(apiUrl(config.API_URL, path), {
-        headers: { 'x-api-key': config.TIVE_API_KEY },
+        headers: { 'x-api-key': config.API_KEY },
         // fetch would replay x-api-key to whatever origin a redirect names.
         redirect: 'error',
         signal: AbortSignal.timeout(config.REQUEST_TIMEOUT_MS),

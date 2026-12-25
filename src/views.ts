@@ -35,8 +35,15 @@ export interface TripRun {
   shipment?: InspectResult<{ readings: Reading[] }>;
 }
 
+export const README_LINKS = [
+  { label: 'API README', href: 'https://github.com/jimmy-morgan/iot-api#readme' },
+  { label: 'Sender README', href: 'https://github.com/jimmy-morgan/iot-sender#readme' },
+] as const;
+
 export interface PageModel {
   target: string;
+  docsUrl: string;
+  queueDashboardUrl?: string;
   values: FormInput;
   tripValues: TripInput;
   samples: { count: number } | { error: string };
@@ -119,6 +126,8 @@ tr.excursion td { background: #fef2f2; }
 h1 { font-size: 1.25rem; margin: 0; }
 h2 { font-size: .875rem; margin: 24px 0 4px; }
 .intro { font-size: .875rem; color: #4b5563; margin: 4px 0 0; }
+.links { font-size: .875rem; margin: 8px 0 0; display: flex; gap: 16px; }
+.links a { color: #1d4ed8; }
 .presets { font-size: .875rem; margin-top: 12px; }
 .presets ul { margin: 0; padding-left: 20px; }
 .presets a { color: #1d4ed8; }
@@ -455,8 +464,18 @@ function latestReadings(latest: PageModel['latest']): string {
 ${body}</section>`;
 }
 
+function linkBar(docsUrl: string, queueDashboardUrl: string | undefined): string {
+  const dashboard = queueDashboardUrl ? [{ label: 'Queue dashboard', href: queueDashboardUrl }] : [];
+  const links = [{ label: 'API docs (OpenAPI)', href: docsUrl }, ...dashboard, ...README_LINKS]
+    .map(({ label, href }) => `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`)
+    .join('');
+  return `<nav class="links">${links}</nav>`;
+}
+
 export function renderPage({
   target,
+  docsUrl,
+  queueDashboardUrl,
   values,
   tripValues,
   samples,
@@ -489,6 +508,7 @@ export function renderPage({
 <main>
 <h1>Mock Tive sender</h1>
 <p class="intro">Generates Tive webhook payloads and sends them to ${escapeHtml(target)}: one reading from the form, all provided samples, a simulated trip, or a burst. Results come from the API's job, readings and quarantine endpoints.</p>
+${linkBar(docsUrl, queueDashboardUrl)}
 <section class="single"><h2>Send one reading</h2>
 ${presetList(preset)}
 <form method="post" action="/send">
