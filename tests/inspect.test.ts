@@ -9,12 +9,16 @@ type Handler = (req: IncomingMessage, res: ServerResponse) => void;
 const JOB_ID = `tive-${'a'.repeat(64)}`;
 const UUID = '019b4f2e-0000-7000-8000-000000000001';
 let server: Server | undefined;
-const requests: { url?: string; headers: IncomingMessage['headers'] }[] = [];
+const requests: { method?: string; url?: string; headers: IncomingMessage['headers']; body: string }[] = [];
 
 async function serve(handler: Handler): Promise<string> {
   server = createServer((req, res) => {
-    requests.push({ url: req.url, headers: req.headers });
-    handler(req, res);
+    let body = '';
+    req.on('data', (chunk) => (body += chunk));
+    req.on('end', () => {
+      requests.push({ method: req.method, url: req.url, headers: req.headers, body });
+      handler(req, res);
+    });
   });
   await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -31,7 +35,8 @@ const config = (API_URL: string): Config => ({
   HOST: '127.0.0.1',
   PORT: 3001,
   API_URL,
-  TIVE_API_KEY: 'secret',
+  API_KEY: 'secret',
+  SENDER_PASSWORD: 'password',
   REQUEST_TIMEOUT_MS: 2000,
 });
 
@@ -93,6 +98,89 @@ describe('inspect client', () => {
   });
 });
 
+describe('shipments and quarantine', () => {
+  const QUARANTINED = {
+    uuid: UUID,
+    stage: 'validation',
+    reason: 'validation_failed: /Location/Latitude must be <= 90',
+    device_imei: '863257063350583',
+    entry_time_epoch: 1739215646000,
+    receive_count: 2,
+    first_received_at: '2026-12-24T10:00:00.000Z',
+    last_received_at: '2026-12-24T11:00:00.000Z',
+    replayed_at: null,
+    replay_job_id: null,
+    body: { DeviceId: '863257063350583' },
+  };
+
+  it('lists a shipment\'s readings with the shipment ID URL-encoded', async () => {
+    const url = await serve(json(200, { readings: [] }));
+    const result = await createInspectClient(config(`${url}/ingest`)).listShipmentReadings(
+      'CL-13686/PHARMA-SHIP/COLD LOGISTICS',
+      50,
+    );
+    expect(result).toEqual({ ok: true, data: { readings: [] } });
+    expect(requests[0]).toMatchObject({
+      method: 'GET',
+      url: '/ingest/api/shipments/CL-13686%2FPHARMA-SHIP%2FCOLD%20LOGISTICS/readings?limit=50',
+      headers: { 'x-api-key': 'secret' },
+    });
+  });
+
+  it('lists quarantined payloads and fetches one', async () => {
+    const url = await serve((req, res) =>
+      json(200, req.url?.startsWith('/api/quarantine?') ? { quarantined: [QUARANTINED] } : QUARANTINED)(req, res),
+    );
+    const client = createInspectClient(config(url));
+    expect(await client.listQuarantine(10)).toEqual({ ok: true, data: { quarantined: [QUARANTINED] } });
+    expect(await client.getQuarantined(UUID)).toEqual({ ok: true, data: QUARANTINED });
+    expect(requests.map((request) => request.url)).toEqual(['/api/quarantine?limit=10', `/api/quarantine/${UUID}`]);
+  });
+
+  it('replays with a bodiless POST and the key, and reports the job ID', async () => {
+    const url = await serve(json(202, { status: 'accepted', job_id: JOB_ID }));
+    const result = await createInspectClient(config(url)).replayQuarantined(UUID);
+    expect(result).toMatchObject({ outcome: 'accepted', status: 202, jobId: JOB_ID });
+    expect(requests[0]).toMatchObject({ method: 'POST', url: `/api/quarantine/${UUID}/replay`, body: '' });
+    expect(requests[0]!.headers['x-api-key']).toBe('secret');
+    expect(requests[0]!.headers['content-type']).toBeUndefined();
+  });
+
+  it.each([
+    [400, { error: 'validation_failed', message: '/Location/Latitude must be <= 90' }, 'validation_failed: /Location/Latitude must be <= 90'],
+    [404, { error: 'not_found' }, 'not_found'],
+    [409, { error: 'not_replayable' }, 'not_replayable'],
+  ])('reports a %i replay answer as rejected with its error', async (status, body, detail) => {
+    const url = await serve(json(status, body));
+    expect(await createInspectClient(config(url)).replayQuarantined(UUID)).toMatchObject({
+      outcome: 'rejected',
+      status,
+      detail,
+    });
+  });
+
+  it('never calls the API for a malformed quarantine uuid', async () => {
+    const url = await serve(json(200, {}));
+    const client = createInspectClient(config(url));
+    expect(await client.getQuarantined('../readings')).toEqual({ ok: false, detail: 'invalid quarantine uuid' });
+    expect(await client.replayQuarantined('../../webhook/tive')).toMatchObject({
+      outcome: 'rejected',
+      detail: 'invalid quarantine uuid',
+    });
+    expect(requests).toEqual([]);
+  });
+
+  it('refuses a redirect on replay', async () => {
+    const url = await serve((_req, res) => {
+      res.writeHead(307, { location: 'http://127.0.0.1:9/collect' });
+      res.end();
+    });
+    const result = await createInspectClient(config(url)).replayQuarantined(UUID);
+    expect(result.outcome).toBe('failed');
+    expect(result.detail).toContain('redirect');
+  });
+});
+
 describe('waitForJob', () => {
   const status = (state: JobStatus['state']): InspectResult<JobStatus> => ({
     ok: true,
@@ -119,6 +207,17 @@ describe('waitForJob', () => {
     expect(await waitForJob(JOB_ID, { getJob, now, sleep })).toEqual(status('waiting'));
     expect(now()).toBe(3000);
     expect(getJob).toHaveBeenCalledTimes(11);
+  });
+
+  it('stops at a deadline read on every poll', async () => {
+    const getJob = vi.fn(async () => status('waiting'));
+    const { now } = clock();
+    let deadline = Number.POSITIVE_INFINITY;
+    const sleep = async () => {
+      if (getJob.mock.calls.length === 4) deadline = 0;
+    };
+    expect(await waitForJob(JOB_ID, { getJob, now, sleep, deadline: () => deadline })).toEqual(status('waiting'));
+    expect(getJob).toHaveBeenCalledTimes(5);
   });
 
   it('stops at the first failed request', async () => {

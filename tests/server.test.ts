@@ -8,7 +8,8 @@ afterEach(() => {
 describe('server', () => {
   it('exits 1 with the ConfigError message on stderr for an invalid config', async () => {
     vi.stubEnv('HOST', '');
-    vi.stubEnv('TIVE_API_KEY', 'server-test-secret');
+    vi.stubEnv('API_KEY', 'server-test-secret');
+    vi.stubEnv('SENDER_PASSWORD', 'server-test-password');
     const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
 

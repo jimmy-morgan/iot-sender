@@ -4,7 +4,7 @@ import { ConfigError, loadConfig } from '../src/config.js';
 const valid = {
   HOST: '0.0.0.0',
   PORT: '3001',
-  API_URL: 'http://localhost:3000', TIVE_API_KEY: 'secret', REQUEST_TIMEOUT_MS: '5000',
+  API_URL: 'http://localhost:3000', API_KEY: 'secret', SENDER_PASSWORD: 'password', REQUEST_TIMEOUT_MS: '5000',
 };
 
 function variablesOf(env: Record<string, string | undefined>): string[] {
@@ -22,6 +22,12 @@ describe('loadConfig', () => {
     expect(loadConfig(valid)).toEqual({ ...valid, PORT: 3001, REQUEST_TIMEOUT_MS: 5000 });
   });
 
+  it('accepts an optional PUBLIC_API_URL', () => {
+    expect(loadConfig({ ...valid, PUBLIC_API_URL: 'https://api.example.com' }).PUBLIC_API_URL).toBe('https://api.example.com');
+    expect(variablesOf({ ...valid, PUBLIC_API_URL: 'not a url' })).toEqual(['PUBLIC_API_URL']);
+    expect(variablesOf({ ...valid, QUEUE_DASHBOARD_URL: 'not a url' })).toEqual(['QUEUE_DASHBOARD_URL']);
+  });
+
   it.each([
     ['HOST', ''],
     ['HOST', '  '],
@@ -31,7 +37,9 @@ describe('loadConfig', () => {
     ['PORT', '70000'],
     ['API_URL', 'ftp://localhost'],
     ['API_URL', 'not a url'],
-    ['TIVE_API_KEY', '  '],
+    ['API_KEY', '  '],
+    ['SENDER_PASSWORD', '  '],
+    ['SENDER_PASSWORD', undefined],
     ['REQUEST_TIMEOUT_MS', ''],
     ['REQUEST_TIMEOUT_MS', '0'],
     ['REQUEST_TIMEOUT_MS', '5s'],
@@ -43,13 +51,13 @@ describe('loadConfig', () => {
     const before = { ...process.env };
     const error = (() => {
       try {
-        loadConfig({ ...valid, TIVE_API_KEY: undefined, REQUEST_TIMEOUT_MS: 'top-secret' });
+        loadConfig({ ...valid, API_KEY: undefined, REQUEST_TIMEOUT_MS: 'top-secret' });
       } catch (err) {
         return err as ConfigError;
       }
     })();
     expect(error).toBeInstanceOf(ConfigError);
-    expect(error!.variables.sort()).toEqual(['REQUEST_TIMEOUT_MS', 'TIVE_API_KEY']);
+    expect(error!.variables.sort()).toEqual(['API_KEY', 'REQUEST_TIMEOUT_MS']);
     expect(error!.message).not.toContain('top-secret');
     expect(process.env).toEqual(before);
   });

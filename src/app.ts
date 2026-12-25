@@ -2,10 +2,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import fastifyFormbody from '@fastify/formbody';
 import fastifyHelmet from '@fastify/helmet';
 import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
+import { createPasswordGate, rejectCrossSite } from './auth.js';
 import type { Config } from './config.js';
 import { createInspectClient, JOB_ID_PATTERN, waitForJob, type InspectClient } from './inspect.js';
 import { buildTivePayload, FORM_DEFAULTS, formInput, getPreset, parseForm, type FormInput } from './mock-tive.js';
-import { sendPayload as realSendPayload, webhookUrl } from './send.js';
+import { BURST_CONCURRENCY, BURST_MAX, countOutcomes, sendAndFollow, sendConcurrently, summarizeBurst, type RunDeps } from './runs.js';
+import { EXPECTATIONS, judgeSample, loadSamples, sampleBody, type Sample } from './samples.js';
+import { apiUrl, sendPayload as realSendPayload, webhookUrl } from './send.js';
+import { generateTrip, parseTripInput, TRIP_DEFAULTS, tripInput, tripShipmentId, type TripOptions } from './trip.js';
 import { renderPage, type JobView, type PageModel } from './views.js';
 
 /** Overrides for tests. */
@@ -14,10 +18,14 @@ export interface AppDeps {
   inspect?: InspectClient;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+  loadSamples?: () => Sample[];
 }
 
 const LATEST_READINGS = 10;
+const LATEST_QUARANTINED = 10;
 const SEEN_JOBS_KEPT = 20;
+const SHIPMENT_READINGS = 50;
+export const BURST_DEVICE_ID = '356938035643809';
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value : '';
@@ -49,8 +57,20 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => delay(ms));
   const target = webhookUrl(config.API_URL).href;
+  const docsUrl = apiUrl(config.PUBLIC_API_URL ?? config.API_URL, 'docs').href;
+  // Read on use, so a missing samples file only disables Send all samples instead of stopping the server.
+  const samples = (): { ok: true; samples: Sample[] } | { ok: false; detail: string } => {
+    try {
+      return { ok: true, samples: (deps.loadSamples ?? loadSamples)() };
+    } catch (err) {
+      return { ok: false, detail: err instanceof Error ? err.message : String(err) };
+    }
+  };
+  const runDeps: RunDeps = { send: (body) => sendPayload(body, config), getJob: inspect.getJob, sleep, now };
 
   const app = Fastify({ logger: true, bodyLimit: 16_384 });
+  app.addHook('onRequest', createPasswordGate(config.SENDER_PASSWORD));
+  app.addHook('onRequest', rejectCrossSite);
   await app.register(fastifyFormbody);
   await app.register(fastifyHelmet, {
     contentSecurityPolicy: {
@@ -75,9 +95,27 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
     if (closing) reply.header('connection', 'close');
   });
 
-  const page = async (reply: FastifyReply, status: number, model: Omit<PageModel, 'target' | 'latest'>) => {
-    const latest = await inspect.listReadings(LATEST_READINGS);
-    return reply.code(status).type('text/html; charset=utf-8').send(renderPage({ target, latest, ...model }));
+  type Model = Omit<PageModel, 'target' | 'docsUrl' | 'queueDashboardUrl' | 'latest' | 'quarantine' | 'samples' | 'values' | 'tripValues'> &
+    Partial<Pick<PageModel, 'values' | 'tripValues'>>;
+  const page = async (reply: FastifyReply, status: number, model: Model) => {
+    const sampleList = samples();
+    const [latest, quarantine] = await Promise.all([
+      inspect.listReadings(LATEST_READINGS),
+      inspect.listQuarantine(LATEST_QUARANTINED),
+    ]);
+    const html = renderPage({
+      target,
+      docsUrl,
+      queueDashboardUrl: config.QUEUE_DASHBOARD_URL,
+      latest,
+      quarantine,
+      samples: sampleList.ok ? { count: sampleList.samples.length } : { error: sampleList.detail },
+      values: { ...FORM_DEFAULTS },
+      tripValues: { ...TRIP_DEFAULTS },
+      ...model,
+    });
+    // Each page shows live results, so a browser must never redisplay an older copy.
+    return reply.code(status).type('text/html; charset=utf-8').header('cache-control', 'no-store').send(html);
   };
 
   async function jobView(jobId: string, seenJobs: string[]): Promise<JobView> {
@@ -130,6 +168,63 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
     const lastBody = text(fields.lastBody);
     if (lastBody.trim() === '') return page(reply, 400, { values, preset, seenJobs, notice: 'Nothing to resend' });
     return sendAndRender(reply, lastBody, values, preset, seenJobs);
+  });
+
+  app.post('/samples', async (_request, reply) => {
+    const sampleList = samples();
+    if (!sampleList.ok) return page(reply, 500, {});
+    const items = await sendAndFollow(sampleList.samples.map(sampleBody), runDeps);
+    const rows = sampleList.samples.map((sample, index) => {
+      const item = items[index]!;
+      const expectation = EXPECTATIONS[sample.name];
+      return { sample, expectation, item, verdict: judgeSample(expectation, item) };
+    });
+    return page(reply, 200, { sampleRun: { rows } });
+  });
+
+  app.post('/trip', async (request, reply) => {
+    const tripValues = tripInput(request.body);
+    const parsed = parseTripInput(tripValues, now());
+    if (!parsed.ok) return page(reply, 400, { tripValues, tripErrors: parsed.errors });
+    const payloads = generateTrip(parsed.options, now());
+    const items = await sendAndFollow(payloads.map((payload) => JSON.stringify(payload)), runDeps);
+    const counts = countOutcomes(items);
+    const shipmentId = tripShipmentId(parsed.options.seed);
+    const shipment =
+      counts.stored + counts.duplicate > 0 ? await inspect.listShipmentReadings(shipmentId, SHIPMENT_READINGS) : undefined;
+    return page(reply, 200, { tripValues, tripRun: { options: parsed.options, shipmentId, items, counts, shipment } });
+  });
+
+  app.post('/burst', async (request, reply) => {
+    const burstCount = text((request.body as Record<string, unknown> | undefined)?.burstCount).trim();
+    const count = Number(burstCount);
+    if (burstCount === '' || !Number.isInteger(count) || count < 1 || count > BURST_MAX) {
+      return page(reply, 400, { burstCount, burstError: `Count must be a whole number from 1 to ${BURST_MAX}` });
+    }
+    const options: TripOptions = {
+      deviceId: BURST_DEVICE_ID,
+      deviceName: 'BURST',
+      readings: count,
+      intervalMinutes: 1,
+      start: { latitude: 42.3601, longitude: -71.0589 },
+      end: { latitude: 33.749, longitude: -84.388 },
+      baseTemperatureC: 5,
+      excursion: false,
+      seed: now() % 2 ** 32,
+    };
+    const bodies = generateTrip(options, now()).map((payload) => JSON.stringify(payload));
+    const started = performance.now();
+    const results = await sendConcurrently(bodies, runDeps.send, BURST_CONCURRENCY);
+    const summary = summarizeBurst(results, Math.round(performance.now() - started));
+    const otherDetail = results.find((result) => result.status !== 202 && result.status !== 429)?.detail;
+    return page(reply, 200, { burstCount, burst: { summary, otherDetail } });
+  });
+
+  app.post<{ Params: { uuid: string } }>('/quarantine/:uuid/replay', async (request, reply) => {
+    const { uuid } = request.params;
+    const result = await inspect.replayQuarantined(uuid);
+    const job = result.outcome === 'accepted' && result.jobId ? await jobView(result.jobId, []) : undefined;
+    return page(reply, 200, { replay: { uuid, result, job } });
   });
 
   app.get('/health', () => ({ status: 'ok' }));

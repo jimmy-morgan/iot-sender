@@ -52,7 +52,8 @@ async function startSender(apiPath = '') {
       HOST: '127.0.0.1',
       PORT: String(port),
       API_URL: `http://127.0.0.1:${apiPort}${apiPath}`,
-      TIVE_API_KEY: 'shutdown-test-key',
+      API_KEY: 'shutdown-test-key',
+      SENDER_PASSWORD: 'shutdown-test-password',
       REQUEST_TIMEOUT_MS: '60000',
     },
   });
@@ -68,7 +69,10 @@ async function startSender(apiPath = '') {
   const send = () =>
     fetch(`${url}/send`, {
       method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      headers: {
+        authorization: `Basic ${Buffer.from(':shutdown-test-password').toString('base64')}`,
+        'content-type': 'application/x-www-form-urlencoded',
+      },
       body: new URLSearchParams({ deviceId: '863257063350583', deviceName: 'A571992', latitude: '40.8', longitude: '-73.8' }),
     });
   const signal = async (...signals: NodeJS.Signals[]) => {

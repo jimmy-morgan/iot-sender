@@ -1,34 +1,61 @@
 # iot-sender
 
-Mock Tive sender: a small web form that sends one generated Tive webhook reading to the Integration API (`iot-api`) per submit and shows the API's answer, what the worker did with it, and the latest stored readings.
+![CI](https://github.com/jimmy-morgan/iot-sender/actions/workflows/ci.yml/badge.svg)
 
-The browser only talks to this server. On **Send**, the server builds a full Tive payload from the form, posts it to the API with the API key it holds, follows the job and renders the result. All API calls are made server-side; the key never reaches the browser. There is no client-side JavaScript.
+Mock Tive sender: a small web app that generates Tive webhook payloads, sends them to the Integration API (`iot-api`), and shows the API's answer, what the worker did with each payload, the quarantine and the latest stored readings.
+
+Deployed URL: _TBD_. The browser asks for a shared password (any user name), sent along with the API key.
+
+| Action | Sends | Shows |
+|---|---|---|
+| [Send one reading](#send-one-reading) | one payload built from the form or a preset | the webhook answer, the job outcome and the stored PAXAFE JSON |
+| [Send all samples](#send-all-samples) | the 13 provided sample payloads, as given | a table of expected vs actual per sample, pass or fail |
+| [Simulate a trip](#simulate-a-trip) | 1–50 realistic readings for one device and shipment | a table per reading and the outcome counts |
+| [Burst](#burst) | 1–200 distinct readings, 10 at a time | 202 / 429 / other counts and latency |
+| [Quarantine](#quarantine) | a replay of a quarantined payload | the latest 10 quarantined payloads and the replay outcome |
+
+The browser only talks to this server. The server builds the payloads, posts them to the API with the API key it holds, follows the jobs and renders the result. All API calls are made server-side; the key never reaches the browser. There is no client-side JavaScript.
 
 ## Setup
 
-Requires Node 26 and a running Integration API (see the `iot-api` README: `docker compose up`).
+Needs a running Integration API (see the `iot-api` README: `docker compose up`) with a key for this app in its `ADDITIONAL_API_KEYS`, for example `sender=<key>`. The key Tive itself sends won't work here: it can only post readings, so every job, reading and quarantine view would answer 403.
+
+**Use Docker.** It is the only requirement. The code targets Node 26, which most machines don't have yet, and the image brings its own:
+
+```sh
+docker build -t iot-sender .
+docker run --rm -p 3001:3001 -e API_URL=http://host.docker.internal:3000 -e API_KEY=<sender key> \
+  -e SENDER_PASSWORD=<choose one> -e REQUEST_TIMEOUT_MS=5000 iot-sender
+```
+
+Then open http://localhost:3001 and enter the password with any user name.
+
+With Node 26 installed natively:
 
 ```sh
 npm ci
-cp .env.example .env     # set TIVE_API_KEY to the API's TIVE_API_KEY
+cp .env.example .env     # set API_KEY and SENDER_PASSWORD
 npm run build && npm start
 ```
 
-Then open http://localhost:3001. For development, run `npm run build -- --watch` beside `npm run dev`.
+For development, run `npm run build -- --watch` beside `npm run dev`.
 
 `npm start` and `npm run dev` read `.env` if present; variables already set in the environment win.
 
 | Variable | Meaning |
 |---|---|
-| `HOST` | Listen address; `0.0.0.0` makes the form reachable from other machines |
-| `PORT` | Listen port (for example `3001`) |
+| `HOST` | Listen address; `0.0.0.0` makes the app reachable from other machines and is required in a container |
+| `PORT` | Listen port (for example `3001`; Render injects its own) |
 | `API_URL` | Integration API base URL, `http:` or `https:`. A path prefix is kept: `https://host/ingest` posts to `https://host/ingest/api/webhook/tive` |
-| `TIVE_API_KEY` | Sent as `x-api-key`; must match the API's key. Never shown or logged. |
+| `QUEUE_DASHBOARD_URL` | Optional. Adds a *Queue dashboard* link to the API's Bull Board, for example `http://localhost:3000/admin/queues/queue/tive-webhooks`. Leave unset where the board is off (it is on Render); the link would only 404 |
+| `PUBLIC_API_URL` | Optional. The API's URL as the browser reaches it, for the API docs link; defaults to `API_URL`. Set it when `API_URL` only resolves from the server, such as `http://api:3000` on a compose network |
+| `API_KEY` | Sent as `x-api-key`; must be a key from the API's `ADDITIONAL_API_KEYS`, since the API's own Tive key can't read results. Never shown or logged. |
+| `SENDER_PASSWORD` | The shared password the browser asks for, with any user name. Required; every route except `/health` needs it. |
 | `REQUEST_TIMEOUT_MS` | Per-request timeout in milliseconds (at least 1) |
 
 An invalid or missing variable stops the server with exit code 1 and names the variable.
 
-## The form
+## Send one reading
 
 | Field | Tive payload |
 |---|---|
@@ -56,15 +83,20 @@ The links at the top fill the form (`GET /?preset=<name>`); you still press **Se
 |---|---|---|
 | Valid cold chain (`valid-cold-chain`) | the schema example | `stored` |
 | Zero readings (`zero-readings`) | 0 °C, 0 % humidity, 0 lux | `stored`, zeros kept, not nulls |
-| Fractional accuracy and battery (`fractional-accuracy-battery`) | accuracy 0.4 m, battery 87.5 % | `stored`, 0.4 and 87.5 unchanged |
+| Fractional accuracy and battery (rounded) (`fractional-accuracy-battery`) | accuracy 0.4 m, battery 87.5 % | `stored`, accuracy 0.4 → 0, battery 87.5 → 88 (the PAXAFE schema's integers) |
 | Seconds timestamp (`seconds-timestamp`) | a 10-digit epoch, `1766491200` | `rejected · 400` |
 | Invalid coordinates (`invalid-coordinates`) | latitude 95 | `rejected · 400` |
+| Probe temperature sentinel (`probe-sentinel`) | `ProbeTemperature` 327.67 °C / 621.806 °F | `stored`, probe temperature nulled and flagged `probe_temperature_sentinel` |
+| Numbers sent as strings (`string-numbers`) | `Temperature.Celsius` `"10.5"` and `Fahrenheit` `"50.9"` as JSON strings | `rejected · 400`, quarantined |
+| Conflicting duplicate (`conflicting-duplicate`) | timestamp `1739215646000`, default IMEI, 7.25 °C | `stored` the first time; sent again with another temperature: `conflict` |
+
+**Conflicting duplicate**: send it, change the temperature and send again. The same IMEI and timestamp with a different value is a different payload, so it gets a new job ID and the worker answers `conflict`; sending the same values again is a byte-identical resend and shows the duplicate message. Its timestamp is the one in the *Standard Temperature Shipment* sample, so after **Send all samples** even the first send conflicts.
 
 ### Resend last payload
 
 After a send, **Resend last payload** posts the exact JSON that was just sent again, byte for byte. The JSON is carried in the page and sent server-side with the key. Resending an accepted payload shows the duplicate message below, and nothing new is stored.
 
-## Results
+### Results
 
 The page keeps your values and shows the outcome and the JSON that was sent:
 
@@ -75,37 +107,131 @@ The page keeps your values and shows the outcome and the JSON that was sent:
 | `rejected` | any other HTTP response | the body's `error`, plus its `message` when present (for example `validation_failed: /Location/Latitude must be <= 90`) |
 | `failed` | timeout or network error | `timeout after N ms` or the error |
 
-After a 202 the server polls `GET /api/jobs/:job_id` every 300 ms for up to about 3 seconds and adds the job's outcome:
+After a 202 the server polls `GET /api/jobs/:job_id` every 300 ms for up to about 3 seconds and adds the job's outcome. The job ID covers the whole payload: a byte-identical resend gets the same job ID, while the same IMEI and timestamp with different values gets a new one.
 
-- `stored`, with the reading and device UUIDs and the reading's PAXAFE sensor and location JSON;
-- `duplicate · this reading was already stored, nothing new stored`, when the worker found the reading already stored;
-- `Duplicate: same job as the previous send, nothing new stored`, when the API returned a job ID this page already saw complete (a Resend, or a send with the same Timestamp and IMEI while the API still keeps the job). Only jobs that completed are remembered, and reloading the page forgets them;
-- `Job failed: <reason>`, or `Still queued after 3 s` when the worker hasn't finished;
-- `Result unavailable: <reason>` when the lookup itself fails (for example `rate_limited, Retry-After: 30`); the webhook result is still shown.
+| Job outcome | Shown |
+|---|---|
+| `stored` | `stored · reading <uuid> · device <uuid>`, and the reading's PAXAFE sensor and location JSON |
+| `duplicate` | `duplicate · this reading was already stored, nothing new stored · stored reading <uuid>` |
+| `conflict` | `Conflict · a different reading for this device and timestamp is already stored; this one was quarantined · stored reading <uuid>` (amber) |
+| same job ID as a completed send on this page | `Duplicate: same job as the previous send, nothing new stored` (a Resend, or the same payload sent again while the API still keeps the job). Only `stored` and `duplicate` jobs are remembered, and reloading the page forgets them |
+| job `failed` | `Job failed: <reason>` |
+| not finished | `Still queued after 3 s` |
+| lookup failed | `Result unavailable: <reason>` (for example `rate_limited, Retry-After: 30`); the webhook result is still shown |
 
-Below the form, **Latest stored readings** lists the last 10 readings from `GET /api/readings` (device, time, temperature and coordinates), each expandable to its PAXAFE JSON.
+## Send all samples
 
-## Inspecting results without the form
+**Send all samples** posts each payload in `samples/sample-tive-payloads.json` (a verbatim copy of the exercise's `sample-tive-payloads.json`) as `JSON.stringify(payload)`, one after another. Each accepted job is followed from the moment it is accepted, alongside the remaining sends, and all polling stops at one deadline 3 s after the last send, so the whole run takes a few seconds.
 
-The same read-only API endpoints the page uses, with the same key (see the `iot-api` README):
+Each row shows the sample, its description, what the API should do, the HTTP answer, the job outcome, a detail (reading UUID, API error message or failure reason) and **pass** or **fail**:
+
+| Sample | Expected |
+|---|---|
+| Standard Temperature Shipment | `stored` |
+| Device A571992 Reading | `rejected 400` (latitude 95), quarantined |
+| GPS Location Shipment | `stored` |
+| Vaccine Shipment Checkpoint | `stored`; probe 327.67 is a sentinel → `probe_temperature` null, flag `probe_temperature_sentinel` |
+| Device Name Only | `rejected 400` (no `DeviceId`), quarantined |
+| Biologics Replenishment Shipment | `rejected 400` (seconds epoch), quarantined |
+| Cellular Location Only | `stored`; probe -32768 sentinel flagged |
+| Standard Temperature Shipment Update | `rejected 400` (numbers sent as strings), quarantined |
+| Device A571992 Follow-up Reading | `rejected 400` (longitude -200), quarantined |
+| Clinical Supply Shipment | `stored` |
+| Minimal Data Payload | `stored` |
+| Vaccine Shipment Southbound | `stored` |
+| Entity and Device Name | `rejected 400` (no `DeviceId`), quarantined |
+
+A `stored` sample passes when the job outcome is `stored`, or `duplicate` (shown as *already stored*) on a re-run; a `rejected 400` sample passes on exactly a 400. Anything else (`conflict`, `429`, a failed or unfinished job) fails and shows what happened.
+
+## Simulate a trip
+
+The trip form generates N full Tive payloads (every field the single-reading form sends) for one device on one shipment (`TRIP-<seed>`), and sends them one after another:
+
+| Field | Default | Meaning |
+|---|---|---|
+| Device ID (IMEI) | `864475040512345` | `DeviceId`, `Shipment.DeviceId` |
+| Device name | `TRIP-001` | `DeviceName`, `EntityName` |
+| Readings | `10` | 1–50 |
+| Interval (minutes) | `15` | 1–1440; timestamps are this far apart and the last is now (to the second) |
+| Start / end latitude, longitude | Boston `42.3601, -71.0589` → Atlanta `33.749, -84.388` | positions are interpolated linearly with ±0.002° jitter |
+| Base temperature (°C) | `5` | temperature drifts around it by at most ±1 °C |
+| Include a temperature excursion | off | three consecutive readings mid-trip at 8.5–10.5 °C (fewer on a shorter trip) |
+| Seed | the time of the request | the same seed and end time give the same payloads; the seed used is shown with the results |
+
+Each reading also gets a probe temperature just below the main one, humidity drifting within 20–80 %, light 0 lux except when the box is opened at the first and last reading, accelerometer noise around 1 g, a battery that only goes down, cellular `Dbm` between -115 and -65 with a matching `SignalStrength`, and a location method that is mostly `gps` (3–15 m, source `gnss`), sometimes `wifi` (15–60 m, `skyhook`, 3–8 access points) and occasionally `cell` (300–2000 m, 2–4 towers). The form is checked before anything is sent, since a trip is meant to produce valid data; invalid fields answer 400 with every problem listed.
+
+Jobs are followed as for **Send all samples**. The results show counts (stored, already stored, conflict, rejected, rate limited, failed, still queued or unknown), one row per reading (excursion rows highlighted), and how many readings `GET /api/shipments/TRIP-<seed>/readings` returns for the shipment.
+
+## Burst
+
+**Send burst** sends 1–200 (default 50) distinct generated readings for device `356938035643809`, ten requests in flight at a time, to show the API's rate limiting and queueing. Jobs are not followed. The summary shows how many answers were 202, 429 and anything else, the first other answer, the min / median / max request latency and the total time.
+
+## Quarantine
+
+The **Quarantine** section lists the latest 10 entries from `GET /api/quarantine`: stage (`validation`, `transform` or `conflict`), reason, IMEI, how many times the payload was received, when it was last received, and when it was replayed. Each expands to the stored body.
+
+**Replay** posts to this server, which calls `POST /api/quarantine/:uuid/replay` with the key, follows the replay's job and renders the outcome like a single send. A payload that is still invalid shows `rejected · 400` with the validation message; `404 not_found` and `409 not_replayable` are shown the same way. Conflicts are kept for review and have no Replay button.
+
+## Latest stored readings
+
+At the bottom, **Latest stored readings** lists the last 10 readings from `GET /api/readings`: device, time, temperature, coordinates, and when present the probe temperature, shipment ID and quality flags (for example `probe_temperature_sentinel`, `temperature_sentinel`, `temperature_from_fahrenheit`). Each expands to its PAXAFE JSON.
+
+## Inspecting results without the app
+
+The same API endpoints the page uses, with the same key (see the `iot-api` README):
 
 ```sh
-curl -s -H "x-api-key: $TIVE_API_KEY" http://localhost:3000/api/jobs/tive-<64 hex>
-curl -s -H "x-api-key: $TIVE_API_KEY" 'http://localhost:3000/api/readings?limit=10'
-curl -s -H "x-api-key: $TIVE_API_KEY" http://localhost:3000/api/readings/<uuid>
-curl -s -H "x-api-key: $TIVE_API_KEY" 'http://localhost:3000/api/devices/863257063350583/readings'
+curl -s -H "x-api-key: $API_KEY" http://localhost:3000/api/jobs/tive-<64 hex>
+curl -s -H "x-api-key: $API_KEY" 'http://localhost:3000/api/readings?limit=10'
+curl -s -H "x-api-key: $API_KEY" http://localhost:3000/api/readings/<uuid>
+curl -s -H "x-api-key: $API_KEY" 'http://localhost:3000/api/devices/863257063350583/readings'
+curl -s -H "x-api-key: $API_KEY" 'http://localhost:3000/api/shipments/INV-45678%2FVACCINE-BATCH/readings?limit=50'
+curl -s -H "x-api-key: $API_KEY" 'http://localhost:3000/api/quarantine?limit=20'
+curl -s -H "x-api-key: $API_KEY" http://localhost:3000/api/quarantine/<uuid>
+curl -s -X POST -H "x-api-key: $API_KEY" http://localhost:3000/api/quarantine/<uuid>/replay
 ```
 
-The page's job lookups and readings list count against the same rate-limit bucket as its sends.
+The page's job lookups, readings and quarantine lists count against the same rate-limit bucket as its sends.
 
-## The form is public
+## Access
 
-There is no login. Anyone who can reach the form can push readings into the pipeline, signed with the shared `TIVE_API_KEY`, and their submits count against that key's rate-limit bucket, the same one real Tive deliveries use. Point it only at a non-production API with its own key.
+The app holds an API key and can push bursts of up to 200 readings, so every page and form post sits behind HTTP Basic auth with one shared password (`SENDER_PASSWORD`; the user name is ignored). The password is compared as a SHA-256 digest in constant time. `/health` stays open for the host's health check. Because browsers resend Basic credentials automatically, a form on another site could otherwise post through the app, so a POST whose `Sec-Fetch-Site` isn't `same-origin` (or whose `Origin` names another host) is refused with 403; clients that send neither header, such as curl, are unaffected. Use a long random password: there is no lockout, and anyone who has the password can send with the app's key.
+
+Every API key has its own rate-limit bucket. With the sender on its own key from `ADDITIONAL_API_KEYS`, its traffic, bursts included, can't spend the bucket real Tive deliveries use, and the key can be rotated or removed without touching Tive's. Point it only at a non-production API.
+
+## Docker
+
+The [Setup](#setup) commands build and run the image. The image is multi-stage on `node:26-slim`: it builds with dev dependencies, then runs `node dist/server.js` as the `node` user with production dependencies only, `dist/` and `samples/`. It sets `HOST=0.0.0.0` and `PORT=3001`; a platform's own `PORT` (Render's, for example) overrides it.
+
+## Deployment
+
+The API repo's Render Blueprint (`render.yaml` in `iot-api`) deploys this app as a Docker web service built from this repo, next to the API. Set on the service:
+
+| Variable | Value |
+|---|---|
+| `API_URL` | the API service's public URL |
+| `API_KEY` | a key from the API's `ADDITIONAL_API_KEYS` |
+| `SENDER_PASSWORD` | generated by the Blueprint; read it from the service's environment tab |
+| `REQUEST_TIMEOUT_MS` | `10000` (free instances can be slow to wake) |
+| `HOST`, `PORT` | leave unset: the image sets `HOST=0.0.0.0`, and Render injects `PORT` |
+
+Render checks `GET /health`.
 
 ## Development
+
+With Docker only, run the tests in a Node 26 container. The anonymous `/app/node_modules` volume keeps its Linux packages out of your checkout:
+
+```sh
+docker run --rm -v "$PWD":/app -v /app/node_modules -w /app node:26-slim sh -c 'npm ci && npm test'
+```
+
+With Node 26 installed:
 
 ```sh
 npm test          # no API needed (stubbed sender and a local HTTP test server)
 npm run typecheck
 npm run lint
+npm run build
 ```
+
+CI (`.github/workflows/ci.yml`) runs lint, typecheck, build and tests on Node 26 for every push and pull request, and builds the Docker image.

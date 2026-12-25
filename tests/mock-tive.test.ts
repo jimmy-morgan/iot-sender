@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildTivePayload,
+  CONFLICT_TIMESTAMP_MS,
   FORM_DEFAULTS,
   getPreset,
   parseForm,
@@ -173,6 +174,64 @@ describe('buildTivePayload', () => {
     expect(payloadOf('seconds-timestamp')).toMatchObject({ EntryTimeEpoch: 1766491200 });
     expect(payloadOf('invalid-coordinates')).toMatchObject({ Location: { Latitude: 95 } });
     expect(payloadOf('valid-cold-chain')).toEqual(buildTivePayload(parseForm(FORM_DEFAULTS), NOW));
+  });
+
+  it('the fractional preset now expects the rounded PAXAFE integers', () => {
+    expect(getPreset('fractional-accuracy-battery')).toMatchObject({
+      label: 'Fractional accuracy and battery (rounded)',
+      expects: 'stored, accuracy 0.4 → 0, battery 87.5 → 88',
+    });
+  });
+
+  it('the probe-sentinel preset sends the 327.67 sentinel probe reading', () => {
+    const preset = getPreset('probe-sentinel')!;
+    expect(preset.expects).toBe('stored, probe temperature nulled and flagged');
+    expect(buildTivePayload(parseForm(preset.values), NOW, preset.overrides)).toMatchObject({
+      ProbeTemperature: { Celsius: 327.67, Fahrenheit: 621.806 },
+      Temperature: { Celsius: 5, Fahrenheit: 41 },
+    });
+  });
+
+  it('the string-numbers preset sends Temperature as JSON strings and nothing else as a string', () => {
+    const preset = getPreset('string-numbers')!;
+    expect(preset.expects).toBe('rejected · 400, quarantined');
+    const payload = buildTivePayload(parseForm(preset.values), NOW, preset.overrides);
+    expect(payload.Temperature).toEqual({ Celsius: '10.5', Fahrenheit: '50.9' });
+    expect(payload).toMatchObject({ EntryTimeEpoch: NOW, Humidity: { Percentage: 38.7 }, Location: { Latitude: 40.810562 } });
+    expect(JSON.stringify(payload)).toContain('"Celsius":"10.5"');
+  });
+
+  it('asString leaves a blank or non-numeric field as it is', () => {
+    const payload = buildTivePayload(parseForm({ ...FORM_DEFAULTS, temperatureC: '' }), NOW, { asString: ['temperatureC'] });
+    expect(payload.Temperature).toEqual({ Celsius: null, Fahrenheit: null });
+  });
+
+  it('the conflicting-duplicate preset reuses the sample timestamp with the default IMEI and another temperature', () => {
+    const preset = getPreset('conflicting-duplicate')!;
+    expect(preset.expects).toBe('stored the first time; sent again with another value: conflict');
+    expect(preset.note).toContain('conflict');
+    expect(buildTivePayload(parseForm(preset.values), NOW, preset.overrides)).toMatchObject({
+      DeviceId: '863257063350583',
+      EntryTimeEpoch: CONFLICT_TIMESTAMP_MS,
+      EntryTimeUtc: '2025-02-10T19:27:26Z',
+      Temperature: { Celsius: 7.25 },
+    });
+  });
+
+  it('applies whole-object overrides and keeps every schema field present', () => {
+    const payload = buildTivePayload(parseForm(FORM_DEFAULTS), NOW, {
+      Cellular: { SignalStrength: 'Good', Dbm: -70 },
+      Battery: { Estimation: 'Weeks' },
+      ShipmentId: 'S-1',
+      Location: { LocationMethod: 'gps', FormattedAddress: null, CellTowerUsedCount: 0 },
+    });
+    expect(Object.keys(payload)).toEqual(Object.keys(buildTivePayload(parseForm(FORM_DEFAULTS), NOW)));
+    expect(payload).toMatchObject({
+      Cellular: { SignalStrength: 'Good', Dbm: -70 },
+      Battery: { Percentage: 65, Estimation: 'Weeks', IsCharging: false },
+      ShipmentId: 'S-1',
+      Location: { LocationMethod: 'gps', FormattedAddress: null, CellTowerUsedCount: 0, WifiAccessPointUsedCount: 5 },
+    });
   });
 
   it('uses the submit time, so each submit is a new reading', () => {
