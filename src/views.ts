@@ -229,11 +229,29 @@ function resultPanel(result: SendResult, job: JobView | undefined): string {
     .join('')}</div>`;
 }
 
+export function paxafeLinks(uuid: string): string {
+  const base = `/readings/${encodeURIComponent(uuid)}/paxafe.json`;
+  const links = [
+    { label: 'View JSON', href: base, newTab: true },
+    { label: 'Download JSON', href: `${base}?download=1` },
+    { label: 'Download sensor', href: `${base}?doc=sensor&download=1` },
+    { label: 'Download location', href: `${base}?doc=location&download=1` },
+  ];
+  return `<p class="links">${links
+    .map(({ label, href, newTab }) =>
+      newTab
+        ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`
+        : `<a href="${escapeHtml(href)}" download>${label}</a>`,
+    )
+    .join('')}</p>`;
+}
+
 function paxafeBlocks(job: JobView | undefined): string {
-  const payloads = job?.reading?.ok ? job.reading.data.payloads : null;
-  if (!payloads) return '';
-  return `<details open><summary>PAXAFE sensor</summary><pre>${json(payloads.paxafe_sensor)}</pre></details>
-<details open><summary>PAXAFE location</summary><pre>${json(payloads.paxafe_location)}</pre></details>`;
+  const reading = job?.reading?.ok ? job.reading.data : null;
+  if (!reading?.payloads) return '';
+  return `<details open><summary>PAXAFE sensor</summary><pre>${json(reading.payloads.paxafe_sensor)}</pre></details>
+<details open><summary>PAXAFE location</summary><pre>${json(reading.payloads.paxafe_location)}</pre></details>
+${paxafeLinks(reading.uuid)}`;
 }
 
 function httpCell(send: SendResult): string {
@@ -451,7 +469,7 @@ function readingRow(reading: Reading): string {
   const detail = reading.payloads
     ? `PAXAFE sensor ${json(reading.payloads.paxafe_sensor)}\nPAXAFE location ${json(reading.payloads.paxafe_location)}`
     : 'No PAXAFE JSON stored.';
-  return `<details><summary>${escapeHtml(summary)}</summary><pre>${detail}</pre></details>`;
+  return `<details><summary>${escapeHtml(summary)}</summary><pre>${detail}</pre>${reading.payloads ? paxafeLinks(reading.uuid) : ''}</details>`;
 }
 
 function latestReadings(latest: PageModel['latest']): string {

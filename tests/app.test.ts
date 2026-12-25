@@ -367,6 +367,65 @@ describe('sender app', () => {
     });
   });
 
+  describe('PAXAFE JSON download', () => {
+    const url = `/readings/${READING_UUID}/paxafe.json`;
+
+    it('links to view and download the JSON from a stored reading', async () => {
+      await start(ACCEPTED, stubInspect({ listReadings: vi.fn(async () => ({ ok: true as const, data: { readings: [READING] } })) }));
+      const response = await app!.inject({ method: 'GET', url: '/', headers: AUTH });
+      expect(response.body).toContain(`href="${url}" target="_blank"`);
+      expect(response.body).toContain(`href="${url}?download=1" download`);
+      expect(response.body).toContain(`href="${url}?doc=sensor&amp;download=1" download`);
+      expect(response.body).toContain(`href="${url}?doc=location&amp;download=1" download`);
+    });
+
+    it('serves both documents inline, without the Tive body', async () => {
+      const payloads = { ...READING.payloads!, tive_payload: { DeviceId: 'x' } };
+      await start(ACCEPTED, stubInspect({ getReading: vi.fn(async () => ({ ok: true as const, data: { ...READING, payloads } })) }));
+      const response = await app!.inject({ method: 'GET', url, headers: AUTH });
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['content-type']).toBe('application/json; charset=utf-8');
+      expect(response.headers['content-disposition']).toBeUndefined();
+      expect(response.headers['cache-control']).toBe('no-store');
+      expect(response.json()).toEqual(READING.payloads);
+    });
+
+    it('serves one document as an attachment', async () => {
+      await start(ACCEPTED, stubInspect());
+      for (const doc of ['sensor', 'location'] as const) {
+        const response = await app!.inject({ method: 'GET', url: `${url}?doc=${doc}&download=1`, headers: AUTH });
+        expect(response.headers['content-disposition']).toBe(`attachment; filename="paxafe-${doc}-${READING_UUID}.json"`);
+        expect(response.json()).toEqual(READING.payloads![`paxafe_${doc}`]);
+      }
+      const both = await app!.inject({ method: 'GET', url: `${url}?download=1`, headers: AUTH });
+      expect(both.headers['content-disposition']).toBe(`attachment; filename="paxafe-${READING_UUID}.json"`);
+    });
+
+    it('refuses a bad uuid or doc without calling the API', async () => {
+      const inspect = stubInspect();
+      await start(ACCEPTED, inspect);
+      expect((await app!.inject({ method: 'GET', url: '/readings/nope/paxafe.json', headers: AUTH })).statusCode).toBe(400);
+      expect((await app!.inject({ method: 'GET', url: `${url}?doc=other`, headers: AUTH })).statusCode).toBe(400);
+      expect(inspect.getReading).not.toHaveBeenCalled();
+    });
+
+    it('passes on a missing reading, a reading without JSON, and API failures', async () => {
+      await start(ACCEPTED, stubInspect({ getReading: vi.fn(async () => ({ ok: false as const, detail: '404 not_found' })) }));
+      expect((await app!.inject({ method: 'GET', url, headers: AUTH })).statusCode).toBe(404);
+      await app!.close();
+      await start(ACCEPTED, stubInspect({ getReading: vi.fn(async () => ({ ok: true as const, data: { ...READING, payloads: null } })) }));
+      expect((await app!.inject({ method: 'GET', url, headers: AUTH })).statusCode).toBe(404);
+      await app!.close();
+      await start(ACCEPTED, stubInspect({ getReading: vi.fn(async () => ({ ok: false as const, detail: '503 service_unavailable' })) }));
+      expect((await app!.inject({ method: 'GET', url, headers: AUTH })).statusCode).toBe(502);
+    });
+
+    it('needs the password', async () => {
+      await start(ACCEPTED, stubInspect());
+      expect((await app!.inject({ method: 'GET', url })).statusCode).toBe(401);
+    });
+  });
+
   describe('job outcomes added by the API', () => {
     it('renders a conflict distinctly with the stored reading and does not remember the job', async () => {
       const conflict = job('completed', { outcome: 'conflict', reading_uuid: READING_UUID, device_uuid: DEVICE_UUID });

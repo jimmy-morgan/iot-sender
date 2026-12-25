@@ -176,6 +176,16 @@ The **Quarantine** section lists the latest 10 entries from `GET /api/quarantine
 
 At the bottom, **Latest stored readings** lists the last 10 readings from `GET /api/readings`: device, time, temperature, coordinates, and when present the probe temperature, shipment ID and quality flags (for example `probe_temperature_sentinel`, `temperature_sentinel`, `temperature_from_fahrenheit`). Each expands to its PAXAFE JSON.
 
+## Viewing and downloading the PAXAFE JSON
+
+Under each stored reading's PAXAFE documents (after a send, and in Latest stored readings) are links to the JSON the API stored:
+
+- **View JSON** opens `/readings/<uuid>/paxafe.json` in a new tab: `{ "paxafe_sensor": …, "paxafe_location": … }`.
+- **Download JSON** saves the same file as `paxafe-<uuid>.json`.
+- **Download sensor** and **Download location** save one document each (`?doc=sensor` or `?doc=location`).
+
+The app fetches the reading from the API with its key, so the browser never sees the key.
+
 ## Inspecting results without the app
 
 The same API endpoints the page uses, with the same key (see the `iot-api` README):

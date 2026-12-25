@@ -4,7 +4,7 @@ import fastifyHelmet from '@fastify/helmet';
 import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
 import { createPasswordGate, rejectCrossSite } from './auth.js';
 import type { Config } from './config.js';
-import { createInspectClient, JOB_ID_PATTERN, waitForJob, type InspectClient } from './inspect.js';
+import { createInspectClient, JOB_ID_PATTERN, UUID_PATTERN, waitForJob, type InspectClient } from './inspect.js';
 import { buildTivePayload, FORM_DEFAULTS, formInput, getPreset, parseForm, type FormInput } from './mock-tive.js';
 import { BURST_CONCURRENCY, BURST_MAX, countOutcomes, sendAndFollow, sendConcurrently, summarizeBurst, type RunDeps } from './runs.js';
 import { RESULT_ID_PATTERN, ResultStore } from './results.js';
@@ -265,6 +265,36 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
     const job = result.outcome === 'accepted' && result.jobId ? await jobView(result.jobId, []) : undefined;
     return showResult(reply, { replay: { uuid, result, job } });
   });
+
+  app.get<{ Params: { uuid: string }; Querystring: Record<string, unknown> }>(
+    '/readings/:uuid/paxafe.json',
+    async (request, reply) => {
+      reply.header('cache-control', 'no-store');
+      const { uuid } = request.params;
+      if (!UUID_PATTERN.test(uuid)) return reply.code(400).send({ error: 'invalid reading uuid' });
+      const doc = text(request.query.doc);
+      if (doc !== '' && doc !== 'sensor' && doc !== 'location') {
+        return reply.code(400).send({ error: 'doc must be sensor or location' });
+      }
+      const reading = await inspect.getReading(uuid);
+      if (!reading.ok) {
+        return reply.code(reading.detail.startsWith('404') ? 404 : 502).send({ error: reading.detail });
+      }
+      const payloads = reading.data.payloads;
+      if (!payloads) return reply.code(404).send({ error: 'no PAXAFE JSON stored for this reading' });
+      const body =
+        doc === 'sensor'
+          ? payloads.paxafe_sensor
+          : doc === 'location'
+            ? payloads.paxafe_location
+            : { paxafe_sensor: payloads.paxafe_sensor, paxafe_location: payloads.paxafe_location };
+      if (text(request.query.download) === '1') {
+        const name = `paxafe-${doc === '' ? '' : `${doc}-`}${uuid.toLowerCase()}.json`;
+        reply.header('content-disposition', `attachment; filename="${name}"`);
+      }
+      return reply.type('application/json; charset=utf-8').send(`${JSON.stringify(body, null, 2)}\n`);
+    },
+  );
 
   app.get('/health', () => ({ status: 'ok' }));
 
