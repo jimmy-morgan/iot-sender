@@ -4,7 +4,7 @@
 
 Mock Tive sender: a small web app that generates Tive webhook payloads, sends them to the Integration API (`iot-api`), and shows the API's answer, what the worker did with each payload, the quarantine and the latest stored readings.
 
-Deployed URL: _TBD_. The browser asks for a shared password (any user name), sent along with the API key.
+Deployed URL: https://iot-sender.onrender.com (sending to the API at https://iot-api-aqqt.onrender.com). The browser asks for a shared password (any user name), sent along with the API key.
 
 | Action | Sends | Shows |
 |---|---|---|
