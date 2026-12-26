@@ -306,6 +306,7 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
         results.find((result) => !wasSkipped(result) && result.status !== 202 && result.status !== 429)?.detail ??
         null,
       skippedDetail: results.find(wasSkipped)?.detail ?? null,
+      lastJobId: results.findLast((result) => result.outcome === 'accepted' && result.jobId)?.jobId ?? null,
     } satisfies BurstResponse;
   });
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { JobStatus, Reading, SendResult } from '../../src/api-types';
-import { api, message } from './api';
+import { api, message, noteSendResult } from './api';
 
 export const POLL_INTERVAL_MS = 300;
 /** The worker usually finishes in well under a second; past this the job is shown as still queued. */
@@ -53,6 +53,11 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/** Follows a job until it settles or the poll limit passes, for one more reload after a run. */
+export async function waitUntilSettled(jobId: string, signal: AbortSignal): Promise<void> {
+  await followJob(jobId, { getJob: api.job, sleep: abortableSleep, now: Date.now, signal, onUpdate: () => {} });
+}
+
 export interface Tracked {
   result: SendResult;
   /** The JSON text sent, when this page built or resent it. */
@@ -86,6 +91,7 @@ export function useTrackedSend(onSettled?: (tracked: Tracked) => void) {
     try {
       const sent = await start();
       signal.throwIfAborted();
+      noteSendResult(sent.result);
       let state: Tracked = sent;
       const jobId = sent.result.outcome === 'accepted' ? sent.result.jobId : undefined;
       if (jobId) {

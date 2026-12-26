@@ -2,10 +2,8 @@ import { useEffect, useState } from 'react';
 import type { PipelineHealth } from '../../src/api-types';
 import { api, message } from './api';
 import type { Tone } from './format';
-import { Button, Chip, Problems, Section } from './parts';
+import { Chip, Problems, Section } from './parts';
 import { TONE_TEXT } from './ui';
-
-const RELOAD_MS = 15_000;
 
 const STATUS: Record<PipelineHealth['status'], { label: string; tone: Tone }> = {
   operational: { label: 'Operational', tone: 'green' },
@@ -68,7 +66,6 @@ export function PipelinePanel({ refreshKey }: { refreshKey: number }) {
   const [health, setHealth] = useState<PipelineHealth | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
-  const [manual, setManual] = useState(0);
 
   useEffect(() => {
     let current = true;
@@ -88,12 +85,10 @@ export function PipelinePanel({ refreshKey }: { refreshKey: number }) {
         },
       );
     void load();
-    const timer = setInterval(() => void load(), RELOAD_MS);
     return () => {
       current = false;
-      clearInterval(timer);
     };
-  }, [refreshKey, manual]);
+  }, [refreshKey]);
 
   const status = health ? STATUS[health.status] : error ? { label: 'Unavailable', tone: 'gray' as Tone } : null;
   const updated = updatedAt ? `Last updated ${updatedAt.toISOString().slice(11, 19)} UTC.` : null;
@@ -102,15 +97,8 @@ export function PipelinePanel({ refreshKey }: { refreshKey: number }) {
     <Section
       id="pipeline"
       title="Pipeline health"
-      description="Whether each part of the API is up, what has flowed through it, and how long it takes. Reloads every 15 seconds and after every send."
-      actions={
-        <div className="flex items-center gap-3">
-          {status && <Chip tone={status.tone}>{status.label}</Chip>}
-          <Button variant="secondary" size="sm" onClick={() => setManual((key) => key + 1)}>
-            Refresh
-          </Button>
-        </div>
-      }
+      description="Whether each part of the API is up, what has flowed through it, and how long it takes. Reloads after every send and run, once more when its jobs settle, and on Refresh."
+      actions={status && <Chip tone={status.tone}>{status.label}</Chip>}
     >
       {error && <Problems problems={[`Pipeline health unavailable: ${error}. ${updated ?? 'No answer yet.'}`]} />}
       {!health && !error && <p className="text-sm text-muted">Loading…</p>}
@@ -148,7 +136,7 @@ export function PipelinePanel({ refreshKey }: { refreshKey: number }) {
             {updated} Counts and latencies since {health.counted_since ? health.counted_since.replace('T', ' ').slice(0, 19) + ' UTC' : 'the first delivery'}
             , over the last {number(Math.max(health.latency_ms.ingest_samples, health.latency_ms.end_to_end_samples))} samples. They live
             in Valkey, so they start over when it does; the PostgreSQL total doesn't. A byte-identical redelivery is answered
-            from its existing job, so it counts as received without being processed again.
+            from its existing job, so it counts as received and as a duplicate without being processed again.
           </p>
         </div>
       )}

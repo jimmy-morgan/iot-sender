@@ -1,27 +1,64 @@
-import { useState, type FormEvent } from 'react';
-import type { AppConfig, BurstResponse, ItemOutcome, SampleRow, TripInput, TripResponse } from '../../src/api-types';
-import { api, ApiError, message } from './api';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import type {
+  AppConfig,
+  BurstResponse,
+  FollowedItem,
+  ItemOutcome,
+  SampleRow,
+  TripInput,
+  TripResponse,
+} from '../../src/api-types';
+import { api, ApiError, message, noteSendResult } from './api';
+import { waitUntilSettled } from './job';
 import { httpCell, itemDetail, JOB_CELLS, temperatureTone, utcIso, type Tone } from './format';
 import { Button, Chip, Field, Problems, Section, Temperature } from './parts';
 import { TABLE, TD, TH } from './ui';
 
-/** Runs one request at a time and keeps its answer or its error. */
+/** The last job the run left still queued: once it settles, the run's writes are in. */
+function lastPending(items: readonly FollowedItem[]): string | null {
+  for (const item of items.toReversed()) {
+    if (item.outcome === 'queued' && item.send.jobId) return item.send.jobId;
+  }
+  return null;
+}
+
+function noteItems(items: readonly FollowedItem[]): void {
+  const failed = items.find((item) => item.send.outcome === 'failed' || item.send.status === 503);
+  if (failed) noteSendResult(failed.send);
+}
+
+/**
+ * Runs one request at a time and keeps its answer or its error. `after` runs when the answer arrives and once more
+ * when `pending` names a job still queued and that job settles or polling gives up, so the lists show the final writes.
+ */
 function useRun<T>() {
   const [busy, setBusy] = useState(false);
   const [data, setData] = useState<T | null>(null);
   const [problems, setProblems] = useState<string[]>([]);
-  const start = async (request: () => Promise<T>, after?: () => void) => {
+  const settling = useRef<AbortController | null>(null);
+  useEffect(() => () => settling.current?.abort(), []);
+  const start = async (request: () => Promise<T>, after: () => void, pending: (answer: T) => string | null) => {
+    settling.current?.abort();
+    const controller = new AbortController();
+    settling.current = controller;
     setBusy(true);
     setProblems([]);
+    let answer: T;
     try {
-      setData(await request());
-      after?.();
+      answer = await request();
+      setData(answer);
+      after();
     } catch (err) {
       setData(null);
       setProblems(err instanceof ApiError ? err.problems : [message(err)]);
+      return;
     } finally {
       setBusy(false);
     }
+    const jobId = pending(answer);
+    if (!jobId) return;
+    await waitUntilSettled(jobId, controller.signal).catch(() => {});
+    if (!controller.signal.aborted) after();
   };
   return { busy, data, problems, start };
 }
@@ -68,7 +105,12 @@ export function SamplesPanel({ config, onChanged }: { config: AppConfig; onChang
       }
       actions={
         'error' in samples ? undefined : (
-          <Button disabled={run.busy} onClick={() => run.start(api.samples, onChanged)}>
+          <Button disabled={run.busy} onClick={() =>
+            run.start(api.samples, onChanged, ({ rows }) => {
+              noteItems(rows);
+              return lastPending(rows);
+            })
+          }>
             {run.busy ? 'Sending samples…' : 'Send all samples'}
           </Button>
         )
@@ -166,7 +208,10 @@ export function TripPanel({ config, onChanged }: { config: AppConfig; onChanged:
   const { maxTripReadings, maxIntervalMinutes, excursionThresholdC } = config.limits;
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    void run.start(() => api.trip(values), onChanged);
+    void run.start(() => api.trip(values), onChanged, ({ items }) => {
+      noteItems(items);
+      return lastPending(items);
+    });
   };
   return (
     <Section
@@ -257,7 +302,7 @@ export function BurstPanel({ config, onChanged }: { config: AppConfig; onChanged
   const run = useRun<BurstResponse>();
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    void run.start(() => api.burst(count), onChanged);
+    void run.start(() => api.burst(count), onChanged, (answer) => answer.lastJobId);
   };
   const summary = run.data?.summary;
   const stats: [string, string | number][] = summary
@@ -274,7 +319,7 @@ export function BurstPanel({ config, onChanged }: { config: AppConfig; onChanged
     <Section
       id="burst"
       title="Burst"
-      description={`Sends distinct generated readings as fast as possible, ${config.limits.burstConcurrency} at a time, to show rate limiting (429) and queueing. Jobs aren't followed, and every request spends this sender's rate-limit allowance.`}
+      description={`Sends distinct generated readings as fast as possible, ${config.limits.burstConcurrency} at a time, to show rate limiting (429) and queueing. Jobs aren't followed one by one; the lists reload once the last one settles. Every request spends this sender's rate-limit allowance.`}
     >
       <form onSubmit={submit} className="flex flex-wrap items-end gap-3">
         <Field

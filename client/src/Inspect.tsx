@@ -98,14 +98,6 @@ function QuarantineRow({ item, onReplay, busy }: { item: Quarantined; onReplay: 
   );
 }
 
-function RefreshButton({ onClick }: { onClick: () => void }) {
-  return (
-    <Button variant="secondary" size="sm" onClick={onClick}>
-      Refresh
-    </Button>
-  );
-}
-
 export function QuarantinePanel({ refreshKey, onChanged }: { refreshKey: number; onChanged: () => void }) {
   const loaded = useLoad(api.quarantine, refreshKey);
   const [replayed, setReplayed] = useState<string | null>(null);
@@ -120,7 +112,6 @@ export function QuarantinePanel({ refreshKey, onChanged }: { refreshKey: number;
       id="quarantine"
       title="Quarantine"
       description="Payloads the API refused, couldn't transform, or found conflicting with a stored reading, newest first. Replay sends a stored payload through the pipeline again."
-      actions={<RefreshButton onClick={onChanged} />}
     >
       {tracked && replayed && (
         <div className="mb-5">
@@ -186,7 +177,7 @@ function ReadingRow({ reading }: { reading: Reading }) {
   );
 }
 
-export function ReadingsPanel({ refreshKey, onRefresh }: { refreshKey: number; onRefresh: () => void }) {
+export function ReadingsPanel({ refreshKey }: { refreshKey: number }) {
   const loaded = useLoad(api.readings, refreshKey);
   const readings = loaded.state === 'ok' ? loaded.data.readings : [];
   return (
@@ -194,7 +185,6 @@ export function ReadingsPanel({ refreshKey, onRefresh }: { refreshKey: number; o
       id="readings"
       title="Latest stored readings"
       description="The last 10 readings. Temperatures outside 2–8 °C are colored; open a reading for its PAXAFE documents."
-      actions={<RefreshButton onClick={onRefresh} />}
     >
       <Status loaded={loaded} what="Stored readings" empty={readings.length === 0} />
       {readings.length > 0 && (

@@ -510,7 +510,7 @@ describe('POST /api/burst', () => {
     const { sendPayload, inspect } = await start(() =>
       ++count % 4 === 0
         ? { outcome: 'rate_limited', status: 429, detail: 'Retry-After: 3', durationMs: 2 }
-        : { outcome: 'accepted', status: 202, jobId: JOB_ID, durationMs: 10 },
+        : { outcome: 'accepted', status: 202, jobId: `job-${count}`, durationMs: 10 },
     );
     const response = await post('/api/burst', { count: '20' });
     expect(response.statusCode).toBe(200);
@@ -522,6 +522,7 @@ describe('POST /api/burst', () => {
       summary: { requested: 20, attempted: 20, skipped: 0, accepted: 15, rateLimited: 5, other: 0, minMs: 2, medianMs: 10, maxMs: 10 },
       otherDetail: null,
       skippedDetail: null,
+      lastJobId: 'job-19',
     });
   });
 

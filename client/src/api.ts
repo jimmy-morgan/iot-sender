@@ -25,16 +25,42 @@ export class ApiError extends Error {
   }
 }
 
+const UNAVAILABLE_EVENT = 'api-unavailable';
+
+/** Network errors and 502–504 mean the API (or the sender in front of it) isn't answering; the status chip rechecks. */
+export function reportUnavailable(): void {
+  window.dispatchEvent(new Event(UNAVAILABLE_EVENT));
+}
+
+export function onUnavailable(listener: () => void): () => void {
+  window.addEventListener(UNAVAILABLE_EVENT, listener);
+  return () => window.removeEventListener(UNAVAILABLE_EVENT, listener);
+}
+
+/** A send the sender's server made: a failed request or a 503 from the webhook means the API isn't answering. */
+export function noteSendResult(result: SendResult): void {
+  if (result.outcome === 'failed' || result.status === 503) reportUnavailable();
+}
+
+const GATEWAY_STATUSES = new Set([502, 503, 504]);
+
 // Same-origin requests carry the Basic credentials the browser already holds, and the API key stays on the server.
 async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(path, {
-    method,
-    headers: body === undefined ? undefined : { 'content-type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal,
-  });
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method,
+      headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
+    });
+  } catch (err) {
+    if (!signal?.aborted) reportUnavailable();
+    throw err;
+  }
   const data = (await response.json().catch(() => null)) as (T & { error?: string; errors?: string[] }) | null;
   if (!response.ok) {
+    if (GATEWAY_STATUSES.has(response.status)) reportUnavailable();
     const problems = data?.errors ?? [data?.error ?? `${response.status} ${response.statusText}`];
     throw new ApiError(response.status, problems.join('; '), problems);
   }

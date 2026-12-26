@@ -4,6 +4,7 @@ import { api, message } from './api';
 import { ApiStatus } from './ApiStatus';
 import { PipelinePanel } from './Pipeline';
 import { QuarantinePanel, ReadingsPanel } from './Inspect';
+import { Button } from './parts';
 import { BurstPanel, SamplesPanel, TripPanel } from './RunPanels';
 import { SendPanel } from './SendPanel';
 
@@ -23,6 +24,8 @@ export function App() {
   // Bumped after anything that may have stored or quarantined a reading, so both lists load again.
   const [refreshKey, setRefreshKey] = useState(0);
   const refresh = useCallback(() => setRefreshKey((key) => key + 1), []);
+  // Bumped only by the Refresh button, so the status chip checks again if it had given up.
+  const [recheckKey, setRecheckKey] = useState(0);
 
   useEffect(() => {
     api.config().then(setConfig, (err: unknown) => setError(message(err)));
@@ -46,8 +49,18 @@ export function App() {
               Sends Tive webhook payloads to <code className="text-ink">{config.target}</code> and follows each one into
               the stored PAXAFE documents.
             </p>
-            <div className="mt-2">
-              <ApiStatus onReady={refresh} />
+            <div className="mt-2 flex flex-wrap items-center gap-3">
+              <ApiStatus onReady={refresh} recheckKey={recheckKey} />
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  refresh();
+                  setRecheckKey((key) => key + 1);
+                }}
+              >
+                Refresh
+              </Button>
             </div>
           </div>
           <nav className="flex flex-wrap gap-x-5 gap-y-1 text-sm" aria-label="Documentation">
@@ -78,7 +91,7 @@ export function App() {
           <TripPanel config={config} onChanged={refresh} />
           <BurstPanel config={config} onChanged={refresh} />
           <QuarantinePanel refreshKey={refreshKey} onChanged={refresh} />
-          <ReadingsPanel refreshKey={refreshKey} onRefresh={refresh} />
+          <ReadingsPanel refreshKey={refreshKey} />
         </main>
       </div>
     </div>

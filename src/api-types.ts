@@ -76,4 +76,6 @@ export interface BurstResponse {
   summary: BurstSummary;
   otherDetail: string | null;
   skippedDetail: string | null;
+  /** The last accepted job by send order; the page follows it to reload once the queue has drained. */
+  lastJobId: string | null;
 }

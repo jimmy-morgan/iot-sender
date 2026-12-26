@@ -59,13 +59,13 @@ An invalid or missing variable stops the server with exit code 1 and names the v
 
 ## Pipeline health
 
-The first section shows the API's own view of the pipeline, from its `GET /api/pipeline`: whether the API is accepting and Valkey, PostgreSQL and the worker are up (the worker by a heartbeat it writes every 5 seconds), the overall status (*Operational*, *Degraded* when readings would queue up instead of being stored, *Down* when the webhook can't accept), how many payloads were received, stored, duplicates, conflicts, rejected and dead-lettered, the queue depth, the failed jobs the queue still keeps (the worker records each in the quarantine, checking every minute), Valkey's memory against its limit, the p95 webhook response time for accepted payloads (from the moment the request arrives) and the p95 time from accepted to stored for new readings, over the last 500 samples. It reloads every 15 seconds and after every send, and says when it last got an answer. When a refresh fails it shows *Unavailable* rather than the last good answer, and counts the API can't read show as `–`, not zero. The counts live in Valkey and say since when they've been counted.
+The first section shows the API's own view of the pipeline, from its `GET /api/pipeline`: whether the API is accepting and Valkey, PostgreSQL and the worker are up (the worker by a heartbeat it writes every 5 seconds), the overall status (*Operational*, *Degraded* when readings would queue up instead of being stored, *Down* when the webhook can't accept), how many payloads were received, stored, duplicates, conflicts, rejected and dead-lettered, the queue depth, the failed jobs the queue still keeps (the worker records each in the quarantine, checking every minute), Valkey's memory against its limit, the p95 webhook response time for accepted payloads (from the moment the request arrives) and the p95 time from accepted to stored for new readings, over the last 500 samples. It reloads after every send, replay and run, once more when the run's last queued job settles (or following it gives up after 10 seconds), and on **Refresh**; it doesn't poll on a timer. It says when it last got an answer. When a refresh fails it shows *Unavailable* rather than the last good answer, and counts the API can't read show as `–`, not zero. The counts live in Valkey and say since when they've been counted.
 
 *p95* is the 95th percentile: 95% of the measured requests were at or under that time, and only the slowest 5% took longer. It shows how slow things are for nearly everyone, which an average (barely moved by a few slow requests) or a maximum (decided by one fluke) doesn't.
 
 ## API status
 
-The header shows whether the webhook would accept a payload right now, from the API's `/ready` (which checks Valkey). Opening the page asks every 5 seconds until it answers, which also starts a sleeping free-tier API waking, and shows *API waking up* meanwhile; it can take about a minute. Once ready it asks again every 30 seconds, so it notices when the API sleeps or restarts. When the API comes back, the quarantine and readings lists load again. Whether readings are actually being processed and stored is shown separately, under [Pipeline health](#pipeline-health).
+The header shows whether the webhook would accept a payload right now, from the API's `/ready` (which checks Valkey). Opening the page asks every 5 seconds until it answers, which also starts a sleeping free-tier API waking, and shows *API waking up* meanwhile; it can take about a minute. It stops asking once the API is ready, or after 2 minutes (*API not answering*). It starts asking again when a later request finds the API gone (a network error, a 502–504, or a 503 from the webhook), and **Refresh** does the same after it gave up. When the API comes back, the quarantine and readings lists load again. Whether readings are actually being processed and stored is shown separately, under [Pipeline health](#pipeline-health).
 
 ## Send one reading
 
@@ -180,7 +180,7 @@ Jobs are followed as for **Send all samples**. The results show counts (stored, 
 
 ## Burst
 
-**Send burst** sends 1–200 (default 50) distinct generated readings for device `356938035643809`, ten requests in flight at a time, to show the API's rate limiting and queueing. Jobs are not followed. The summary shows how many requests were sent out of those asked for, how many answers were 202, 429 and anything else, how many were skipped because the batch stopped (with the reason), the first other answer, the min / median / max latency of the requests actually sent, and the total time.
+**Send burst** sends 1–200 (default 50) distinct generated readings for device `356938035643809`, ten requests in flight at a time, to show the API's rate limiting and queueing. Jobs are not followed one by one: the answer names the last accepted job, and the page follows that one to reload the lists and the pipeline panel once the queue has drained. The summary shows how many requests were sent out of those asked for, how many answers were 202, 429 and anything else, how many were skipped because the batch stopped (with the reason), the first other answer, the min / median / max latency of the requests actually sent, and the total time.
 
 ## Quarantine
 
@@ -192,7 +192,7 @@ The **Quarantine** section lists the latest 10 entries from `GET /api/quarantine
 
 At the bottom, **Latest stored readings** lists the last 10 readings from `GET /api/readings`: device, time, temperature, coordinates, and when present the probe temperature, shipment ID and quality flags (for example `probe_temperature_sentinel`, `temperature_sentinel`, `temperature_from_fahrenheit`). Temperatures outside the 2–8 °C cold-chain range are colored. Each opens to tabs with its PAXAFE sensor and location documents.
 
-The quarantine and readings lists load again after every send, replay or run, and each has a **Refresh** button.
+The quarantine and readings lists load again after every send, replay or run, and once more when the run's last queued job settles. One **Refresh** button in the header reloads both lists and the pipeline panel, for changes made elsewhere, such as a curl to the API or the API recovering a failed job, without a page reload clearing the forms.
 
 ## Downloading the PAXAFE JSON
 
