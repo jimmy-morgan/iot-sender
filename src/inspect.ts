@@ -52,10 +52,8 @@ export interface PipelineHealth {
     worker: 'running' | 'stale' | 'unknown';
     worker_last_seen_at: string | null;
   };
-  counts: Partial<Record<'received' | 'rejected' | 'stored' | 'duplicate' | 'conflict' | 'dead_letter', number>>;
+  counts: Partial<Record<'received' | 'rejected' | 'stored' | 'duplicate' | 'conflict' | 'dead_letter', number | null>>;
   counted_since: string | null;
-  stored_total: number | null;
-  quarantined_total: number | null;
   queue: { waiting: number; active: number; delayed: number; failed: number } | null;
   latency_ms: { ingest_p95: number | null; end_to_end_p95: number | null; ingest_samples: number; end_to_end_samples: number };
   valkey_memory?: { used_bytes: number; max_bytes: number | null; used_ratio: number | null } | null;

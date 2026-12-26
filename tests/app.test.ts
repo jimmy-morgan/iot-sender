@@ -31,8 +31,6 @@ const PIPELINE: PipelineHealth = {
   components: { api: 'accepting', valkey: 'connected', postgres: 'connected', worker: 'running', worker_last_seen_at: null },
   counts: { received: 3, stored: 2 },
   counted_since: '2026-12-26T00:00:00.000Z',
-  stored_total: 2,
-  quarantined_total: 1,
   queue: { waiting: 0, active: 0, delayed: 0, failed: 0 },
   latency_ms: { ingest_p95: 4, end_to_end_p95: 40, ingest_samples: 3, end_to_end_samples: 2 },
 };

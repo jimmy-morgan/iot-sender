@@ -130,12 +130,11 @@ export function PipelinePanel({ refreshKey }: { refreshKey: number }) {
             <Row label="Valkey memory (new jobs are refused when it's full)" value={memory(health.valkey_memory)} />
             <Row label="p95 webhook response time (accepted payloads)" value={ms(health.latency_ms.ingest_p95)} />
             <Row label="p95 accepted to stored (new readings)" value={ms(health.latency_ms.end_to_end_p95)} />
-            <Row label="Readings in PostgreSQL" value={number(health.stored_total)} />
           </dl>
           <p className="mt-4 text-xs text-muted">
-            {updated} Counts and latencies since {health.counted_since ? health.counted_since.replace('T', ' ').slice(0, 19) + ' UTC' : 'the first delivery'}
+            {updated} Received, duplicates and latencies since {health.counted_since ? health.counted_since.replace('T', ' ').slice(0, 19) + ' UTC' : 'the first delivery'}
             , over the last {number(Math.max(health.latency_ms.ingest_samples, health.latency_ms.end_to_end_samples))} samples. They live
-            in Valkey, so they start over when it does; the PostgreSQL total doesn't. A byte-identical redelivery is answered
+            in Valkey, so they start over when it does; the other counts come from the database and follow it. A byte-identical redelivery is answered
             from its existing job, so it counts as received and as a duplicate without being processed again.
           </p>
         </div>
