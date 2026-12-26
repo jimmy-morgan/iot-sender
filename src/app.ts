@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import fastifyHelmet from '@fastify/helmet';
 import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
+import { checkApi, type ApiStatus } from './api-status.js';
 import type { AppConfig, BurstResponse, SampleRow, SendResponse, TripItem, TripResponse } from './api-types.js';
 import { createPasswordGate, rejectCrossSite } from './auth.js';
 import type { Config } from './config.js';
@@ -15,13 +16,15 @@ import {
   BURST_MAX,
   countOutcomes,
   itemOutcome,
+  batchGuard,
   sendAndFollow,
   sendConcurrently,
   summarizeBurst,
+  wasSkipped,
   type RunDeps,
   type RunItem,
 } from './runs.js';
-import { EXPECTATIONS, judgeSample, loadSamples, sampleBody, type Sample } from './samples.js';
+import { EXPECTATIONS, judgeSample, loadSamples, sampleBody, type Sample, type StoredReading } from './samples.js';
 import { apiUrl, sendPayload as realSendPayload, webhookUrl } from './send.js';
 import {
   EXCURSION_THRESHOLD_C,
@@ -44,6 +47,7 @@ export interface AppDeps {
   loadSamples?: () => Sample[];
   /** The built React client; `vite build` writes it next to the compiled server. */
   clientDir?: string;
+  checkApi?: (config: Config) => Promise<ApiStatus>;
 }
 
 const LATEST_READINGS = 10;
@@ -97,6 +101,7 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
   const inspect = deps.inspect ?? createInspectClient(config);
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => delay(ms));
+  const checkApiStatus = deps.checkApi ?? checkApi;
   const clientDir = deps.clientDir ?? fileURLToPath(new URL('./client/', import.meta.url));
   // Read on use, so a missing samples file only disables Send all samples instead of stopping the server.
   const samples = (): { ok: true; samples: Sample[] } | { ok: false; detail: string } => {
@@ -106,7 +111,7 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
       return { ok: false, detail: err instanceof Error ? err.message : String(err) };
     }
   };
-  const runDeps: RunDeps = { send: (body) => sendPayload(body, config), getJob: inspect.getJob, sleep, now };
+  const runDeps: RunDeps = { send: (body, stop) => sendPayload(body, config, stop), getJob: inspect.getJob, sleep, now };
 
   const app = Fastify({ logger: true, bodyLimit: 16_384 });
   app.addHook('onRequest', createPasswordGate(config.SENDER_PASSWORD));
@@ -202,11 +207,19 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
 
   app.get('/api/readings', async (_request, reply) => relay(reply, await inspect.listReadings(LATEST_READINGS)));
 
+  app.get('/api/status', (): Promise<ApiStatus> => checkApiStatus(config));
+
+  app.get('/api/pipeline', async (_request, reply) => relay(reply, await inspect.getPipeline()));
+
   app.get<{ Params: { uuid: string } }>('/api/readings/:uuid', async (request, reply) =>
     relay(reply, await inspect.getReading(request.params.uuid)),
   );
 
   app.get('/api/quarantine', async (_request, reply) => relay(reply, await inspect.listQuarantine(LATEST_QUARANTINED)));
+
+  app.get<{ Params: { uuid: string } }>('/api/quarantine/:uuid', async (request, reply) =>
+    relay(reply, await inspect.getQuarantined(request.params.uuid)),
+  );
 
   app.post<{ Params: { uuid: string } }>('/api/quarantine/:uuid/replay', async (request) => ({
     result: await inspect.replayQuarantined(request.params.uuid),
@@ -215,7 +228,17 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
   app.post('/api/samples', async (_request, reply) => {
     const sampleList = samples();
     if (!sampleList.ok) return reply.code(500).send({ error: sampleList.detail });
-    const items = await sendAndFollow(sampleList.samples.map(sampleBody), runDeps);
+    const guard = batchGuard(now);
+    const items = await sendAndFollow(sampleList.samples.map(sampleBody), runDeps, guard);
+    // Samples with transform expectations are checked against what was actually stored.
+    const readings = await Promise.all(
+      sampleList.samples.map(async (sample, index): Promise<StoredReading> => {
+        const uuid = items[index]!.job?.ok ? items[index]!.job.data.reading_uuid : null;
+        if (!EXPECTATIONS[sample.name]?.reading || !uuid) return undefined;
+        const found = await inspect.getReading(uuid, guard.signal);
+        return found.ok ? found.data : null;
+      }),
+    );
     const rows: SampleRow[] = sampleList.samples.map((sample, index) => {
       const item = items[index]!;
       const expectation = EXPECTATIONS[sample.name];
@@ -226,7 +249,7 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
         send: item.send,
         job: item.job,
         outcome: itemOutcome(item),
-        verdict: judgeSample(expectation, item),
+        verdict: judgeSample(expectation, item, readings[index]),
       };
     });
     return { rows };
@@ -236,14 +259,18 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
     const parsed = parseTripInput(tripInput(request.body), now());
     if (!parsed.ok) return reply.code(400).send({ errors: parsed.errors });
     const payloads = generateTrip(parsed.options, now());
+    const guard = batchGuard(now);
     const items = await sendAndFollow(
       payloads.map((payload) => JSON.stringify(payload)),
       runDeps,
+      guard,
     );
     const counts = countOutcomes(items);
     const shipmentId = tripShipmentId(parsed.options.seed);
     const shipment =
-      counts.stored + counts.duplicate > 0 ? await inspect.listShipmentReadings(shipmentId, SHIPMENT_READINGS) : null;
+      counts.stored + counts.duplicate > 0
+        ? await inspect.listShipmentReadings(shipmentId, SHIPMENT_READINGS, guard.signal)
+        : null;
     return {
       seed: parsed.options.seed,
       shipmentId,
@@ -272,10 +299,13 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
     };
     const bodies = generateTrip(options, now()).map((payload) => JSON.stringify(payload));
     const started = performance.now();
-    const results = await sendConcurrently(bodies, runDeps.send, BURST_CONCURRENCY);
+    const results = await sendConcurrently(bodies, runDeps.send, BURST_CONCURRENCY, runDeps.now);
     return {
       summary: summarizeBurst(results, Math.round(performance.now() - started)),
-      otherDetail: results.find((result) => result.status !== 202 && result.status !== 429)?.detail ?? null,
+      otherDetail:
+        results.find((result) => !wasSkipped(result) && result.status !== 202 && result.status !== 429)?.detail ??
+        null,
+      skippedDetail: results.find(wasSkipped)?.detail ?? null,
     } satisfies BurstResponse;
   });
 

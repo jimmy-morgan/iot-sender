@@ -6,7 +6,7 @@ import { AUTH, SENDER_PASSWORD } from './auth-header.js';
 import type { AppConfig, SampleRow, SendResponse, TripResponse } from '../src/api-types.js';
 import { buildApp } from '../src/app.js';
 import type { Config } from '../src/config.js';
-import type { InspectClient, InspectResult, JobStatus, Quarantined, Reading } from '../src/inspect.js';
+import type { InspectClient, InspectResult, JobStatus, PipelineHealth, Quarantined, Reading } from '../src/inspect.js';
 import { buildTivePayload, FORM_DEFAULTS, getPreset, parseForm, PRESETS } from '../src/mock-tive.js';
 import { EXPECTATIONS, loadSamples, sampleBody } from '../src/samples.js';
 import type { SendResult } from '../src/send.js';
@@ -24,6 +24,17 @@ const config: Config = {
   API_KEY: 'app-test-secret-key',
   SENDER_PASSWORD,
   REQUEST_TIMEOUT_MS: 5000,
+};
+
+const PIPELINE: PipelineHealth = {
+  status: 'operational',
+  components: { api: 'accepting', valkey: 'connected', postgres: 'connected', worker: 'running', worker_last_seen_at: null },
+  counts: { received: 3, stored: 2 },
+  counted_since: '2026-12-26T00:00:00.000Z',
+  stored_total: 2,
+  quarantined_total: 1,
+  queue: { waiting: 0, active: 0, delayed: 0, failed: 0 },
+  latency_ms: { ingest_p95: 4, end_to_end_p95: 40, ingest_samples: 3, end_to_end_samples: 2 },
 };
 
 const READING: Reading = {
@@ -82,6 +93,7 @@ function stubInspect(overrides: Partial<InspectClient> = {}) {
       data: { quarantined: [] },
     })),
     getQuarantined: vi.fn(async (): Promise<InspectResult<Quarantined>> => ({ ok: false, detail: '404 not_found' })),
+    getPipeline: vi.fn(async (): Promise<InspectResult<PipelineHealth>> => ({ ok: true, data: PIPELINE })),
     replayQuarantined: vi.fn(async (): Promise<SendResult> => ACCEPTED),
     ...overrides,
   };
@@ -145,6 +157,26 @@ describe('client', () => {
     const response = await get('/');
     expect(response.statusCode).toBe(503);
     expect(response.body).toContain('npm run build');
+  });
+});
+
+describe('GET /api/pipeline', () => {
+  it('relays the API pipeline health, and a lookup failure as 502', async () => {
+    await start();
+    expect((await get('/api/pipeline')).json()).toEqual(PIPELINE);
+    await app!.close();
+    await start(ACCEPTED, stubInspect({ getPipeline: vi.fn(async () => ({ ok: false as const, detail: 'timeout after 5000 ms' })) }));
+    expect((await get('/api/pipeline')).statusCode).toBe(502);
+  });
+});
+
+describe('GET /api/status', () => {
+  it('reports whether the API answers /ready, behind the password', async () => {
+    const checkApi = vi.fn(async () => ({ ready: false, detail: 'no answer yet' }));
+    app = await buildApp(config, { inspect: stubInspect(), clientDir, checkApi });
+    expect((await get('/api/status')).json()).toEqual({ ready: false, detail: 'no answer yet' });
+    expect(checkApi).toHaveBeenCalledWith(config);
+    expect((await get('/api/status', {})).statusCode).toBe(401);
   });
 });
 
@@ -287,6 +319,9 @@ describe('inspection relay', () => {
     expect(inspect.listReadings).toHaveBeenCalledWith(10);
     expect((await get('/api/quarantine')).json()).toEqual({ quarantined: [] });
     expect(inspect.listQuarantine).toHaveBeenCalledWith(10);
+    const uuid = '019b4f2e-0000-7000-8000-000000000000';
+    expect((await get(`/api/quarantine/${uuid}`)).statusCode).toBe(404);
+    expect(inspect.getQuarantined).toHaveBeenCalledWith(uuid);
   });
 
   it.each<[string, number]>([
@@ -310,10 +345,19 @@ describe('POST /api/samples', () => {
   const apiLike = (body: string): SendResult =>
     expectedStored.has(body)
       ? { outcome: 'accepted', status: 202, jobId: JOB_ID, durationMs: 7 }
-      : { outcome: 'rejected', status: 400, detail: 'validation_failed: /Location/Latitude must be <= 90', durationMs: 3 };
+      : {
+          outcome: 'rejected',
+          status: 400,
+          detail: 'validation_failed: /Location/Latitude must be <= 90',
+          quarantined: true,
+          durationMs: 3,
+        };
+  const sentinelReading = { ...READING, probe_temperature: null, quality_flags: ['probe_temperature_sentinel'] };
+  const transformedInspect = (overrides: Partial<InspectClient> = {}) =>
+    stubInspect({ getReading: vi.fn(async () => ({ ok: true as const, data: sentinelReading })), ...overrides });
 
   it('posts all 13 samples byte for byte, in order, and judges each against its expectation', async () => {
-    const { sendPayload, inspect } = await start(apiLike);
+    const { sendPayload, inspect } = await start(apiLike, transformedInspect());
     const response = await post('/api/samples');
     expect(response.statusCode).toBe(200);
     expect(sendPayload.mock.calls.map((call) => call[0])).toEqual(samples.map(sampleBody));
@@ -325,18 +369,63 @@ describe('POST /api/samples', () => {
       'probe 327.67 is a sentinel → probe_temperature null, flag probe_temperature_sentinel',
     );
     expect(rows.filter((row) => row.outcome === 'rejected')).toHaveLength(6);
+    expect(inspect.getReading).toHaveBeenCalledTimes(2);
+    expect(rows.find((row) => row.name === 'Vaccine Shipment Checkpoint')!.verdict.actual).toBe('stored; transform checked');
+    expect(rows.find((row) => row.name === 'Device Name Only')!.verdict.actual).toBe('rejected 400, quarantined');
     expect(response.body).not.toContain(config.API_KEY);
+  });
+
+  it('fails a stored sample whose stored reading misses the expected transform', async () => {
+    await start(apiLike, stubInspect({ getReading: vi.fn(async () => ({ ok: true as const, data: { ...READING, probe_temperature: 9.9, quality_flags: [] } })) }));
+    const { rows } = (await post('/api/samples')).json<{ rows: SampleRow[] }>();
+    expect(rows.find((row) => row.name === 'Vaccine Shipment Checkpoint')!.verdict).toEqual({
+      pass: false,
+      result: 'fail',
+      actual: 'stored; probe_temperature 9.9, not null, flag probe_temperature_sentinel missing',
+    });
+  });
+
+  it('fails a rejected sample the API says it did not quarantine', async () => {
+    await start((body) => ({ ...apiLike(body), ...(expectedStored.has(body) ? {} : { quarantined: false }) }), transformedInspect());
+    const { rows } = (await post('/api/samples')).json<{ rows: SampleRow[] }>();
+    expect(rows.find((row) => row.name === 'Device Name Only')!.verdict).toEqual({
+      pass: false,
+      result: 'fail',
+      actual: 'rejected 400; not quarantined',
+    });
+  });
+
+  it('marks a sample not verified when the evidence its expectation needs is missing', async () => {
+    await start(
+      (body) => {
+        const result = apiLike(body);
+        return expectedStored.has(body) ? result : { ...result, quarantined: undefined };
+      },
+      stubInspect({ getReading: vi.fn(async () => ({ ok: false as const, detail: 'timeout after 5000 ms' })) }),
+    );
+    const { rows } = (await post('/api/samples')).json<{ rows: SampleRow[] }>();
+    expect(rows.find((row) => row.name === 'Vaccine Shipment Checkpoint')!.verdict).toEqual({
+      pass: false,
+      result: 'not_verified',
+      actual: "stored; stored reading couldn't be fetched",
+    });
+    expect(rows.find((row) => row.name === 'Device Name Only')!.verdict).toEqual({
+      pass: false,
+      result: 'not_verified',
+      actual: 'rejected 400; quarantine not confirmed',
+    });
+    expect(rows.find((row) => row.name === 'GPS Location Shipment')!.verdict.result).toBe('pass');
   });
 
   it('passes samples already stored and fails a stored sample the API rejects', async () => {
     const first = sampleBody(samples[0]!);
     await start(
       (body) => (body === first ? { outcome: 'rejected', status: 400, detail: 'validation_failed', durationMs: 1 } : apiLike(body)),
-      stubInspect({ getJob: vi.fn(async () => job('completed', { outcome: 'duplicate', reading_uuid: READING_UUID })) }),
+      transformedInspect({ getJob: vi.fn(async () => job('completed', { outcome: 'duplicate', reading_uuid: READING_UUID })) }),
     );
     const { rows } = (await post('/api/samples')).json<{ rows: SampleRow[] }>();
     expect(rows.filter((row) => row.verdict.pass)).toHaveLength(12);
-    expect(rows[0]!.verdict).toEqual({ pass: false, actual: 'rejected 400' });
+    expect(rows[0]!.verdict).toEqual({ pass: false, result: 'fail', actual: 'rejected 400' });
     expect(rows.filter((row) => row.outcome === 'duplicate')).toHaveLength(6);
   });
 
@@ -349,7 +438,7 @@ describe('POST /api/samples', () => {
     const { rows } = (await post('/api/samples')).json<{ rows: SampleRow[] }>();
     expect(rows.filter((row) => row.verdict.pass)).toHaveLength(6);
     expect(rows[0]!.outcome).toBe('rate_limited');
-    expect(rows.find((row) => row.outcome === 'conflict')!.verdict).toEqual({ pass: false, actual: 'conflict' });
+    expect(rows.find((row) => row.outcome === 'conflict')!.verdict).toEqual({ pass: false, result: 'fail', actual: 'conflict' });
   });
 
   it('answers 500 and sends nothing when the samples file is missing', async () => {
@@ -380,7 +469,7 @@ describe('POST /api/trip', () => {
     const payloads = sendPayload.mock.calls.map((call) => JSON.parse(call[0]));
     expect(payloads.map((payload) => payload.EntryTimeEpoch)).toEqual([4, 3, 2, 1, 0].map((step) => NOW - step * 15 * 60_000));
     expect(payloads.every((payload) => payload.DeviceId === '864475040512345' && payload.ShipmentId === 'TRIP-42')).toBe(true);
-    expect(inspect.listShipmentReadings).toHaveBeenCalledWith('TRIP-42', 50);
+    expect(inspect.listShipmentReadings).toHaveBeenCalledWith('TRIP-42', 50, expect.any(AbortSignal));
     const body = response.json<TripResponse>();
     expect(body).toMatchObject({ seed: 42, shipmentId: 'TRIP-42', shipment: { count: 1 } });
     expect(body.counts).toMatchObject({ stored: 5, duplicate: 0, rejected: 0 });
@@ -430,8 +519,9 @@ describe('POST /api/burst', () => {
     expect(new Set(bodies).size).toBe(20);
     expect(inspect.getJob).not.toHaveBeenCalled();
     expect(response.json()).toMatchObject({
-      summary: { total: 20, accepted: 15, rateLimited: 5, other: 0, minMs: 2, medianMs: 10, maxMs: 10 },
+      summary: { requested: 20, attempted: 20, skipped: 0, accepted: 15, rateLimited: 5, other: 0, minMs: 2, medianMs: 10, maxMs: 10 },
       otherDetail: null,
+      skippedDetail: null,
     });
   });
 

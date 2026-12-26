@@ -1,6 +1,8 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   buildTivePayload,
+  CONFLICT_DEVICE_ID,
   CONFLICT_TIMESTAMP_MS,
   FORM_DEFAULTS,
   getPreset,
@@ -206,16 +208,20 @@ describe('buildTivePayload', () => {
     expect(payload.Temperature).toEqual({ Celsius: null, Fahrenheit: null });
   });
 
-  it('the conflicting-duplicate preset reuses the sample timestamp with the default IMEI and another temperature', () => {
+  it('the conflicting-duplicate preset uses its own IMEI and timestamp, which no sample shares', () => {
     const preset = getPreset('conflicting-duplicate')!;
     expect(preset.expects).toBe('stored the first time; sent again with another value: conflict');
     expect(preset.note).toContain('conflict');
     expect(buildTivePayload(parseForm(preset.values), NOW, preset.overrides)).toMatchObject({
-      DeviceId: '863257063350583',
+      DeviceId: CONFLICT_DEVICE_ID,
       EntryTimeEpoch: CONFLICT_TIMESTAMP_MS,
-      EntryTimeUtc: '2025-02-10T19:27:26Z',
+      EntryTimeUtc: '2025-02-11T18:53:20Z',
       Temperature: { Celsius: 7.25 },
     });
+    const samples = JSON.parse(readFileSync(new URL('../samples/sample-tive-payloads.json', import.meta.url), 'utf8')) as unknown;
+    const text = JSON.stringify(samples);
+    expect(text).not.toContain(CONFLICT_DEVICE_ID);
+    expect(text).not.toContain(String(CONFLICT_TIMESTAMP_MS));
   });
 
   it('applies whole-object overrides and keeps every schema field present', () => {

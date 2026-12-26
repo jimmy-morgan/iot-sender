@@ -206,7 +206,21 @@ describe('waitForJob', () => {
     const { now, sleep } = clock();
     expect(await waitForJob(JOB_ID, { getJob, now, sleep })).toEqual(status('waiting'));
     expect(now()).toBe(3000);
-    expect(getJob).toHaveBeenCalledTimes(11);
+    // Backing off from 300 ms (300, 450, 675, 1012, then the rest of the 3 s) takes 6 polls rather than 11.
+    expect(getJob).toHaveBeenCalledTimes(6);
+  });
+
+  it('stops polling when the batch signal aborts', async () => {
+    const getJob = vi.fn(async () => status('waiting'));
+    const { now, sleep } = clock();
+    const stop = new AbortController();
+    const sleeping = async (ms: number) => {
+      if (getJob.mock.calls.length === 2) stop.abort();
+      await sleep(ms);
+    };
+    await waitForJob(JOB_ID, { getJob, now, sleep: sleeping, stop: stop.signal });
+    expect(getJob).toHaveBeenCalledTimes(3);
+    expect(getJob.mock.calls[0]).toEqual([JOB_ID, stop.signal]);
   });
 
   it('stops at a deadline read on every poll', async () => {

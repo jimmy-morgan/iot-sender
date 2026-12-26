@@ -39,6 +39,8 @@ const OUTCOME_TONES: Record<ItemOutcome, Tone> = {
 };
 
 /** No job exists when the webhook refused the payload, so that cell stays a quiet dash. */
+const VERDICT_TONES: Record<SampleRow['verdict']['result'], Tone> = { pass: 'green', fail: 'red', not_verified: 'gray' };
+
 function JobCell({ outcome }: { outcome: ItemOutcome }) {
   const label = JOB_CELLS[outcome];
   if (label === '–') return <span className="text-muted">–</span>;
@@ -49,7 +51,8 @@ export function SamplesPanel({ config, onChanged }: { config: AppConfig; onChang
   const run = useRun<{ rows: SampleRow[] }>();
   const samples = config.samples;
   const rows = run.data?.rows ?? [];
-  const passed = rows.filter((row) => row.verdict.pass).length;
+  const passed = rows.filter((row) => row.verdict.result === 'pass').length;
+  const unverified = rows.filter((row) => row.verdict.result === 'not_verified').length;
   return (
     <Section
       id="samples"
@@ -79,6 +82,7 @@ export function SamplesPanel({ config, onChanged }: { config: AppConfig; onChang
             <span className={`font-semibold ${passed === rows.length ? 'text-cold-deep' : 'text-excursion'}`}>
               {passed} of {rows.length} as expected.
             </span>{' '}
+            {unverified > 0 && <span className="font-semibold text-steel">{unverified} not verified. </span>}
             <span className="text-muted">A sample stored by an earlier run shows already stored, and passes.</span>
           </p>
           <div className="overflow-x-auto">
@@ -106,7 +110,10 @@ export function SamplesPanel({ config, onChanged }: { config: AppConfig; onChang
                     </td>
                     <td className={`${TD} text-muted`}>{itemDetail(row)}</td>
                     <td className={TD}>
-                      {row.verdict.pass ? <Chip tone="green">pass</Chip> : <Chip tone="red">fail: {row.verdict.actual}</Chip>}
+                      <Chip tone={VERDICT_TONES[row.verdict.result]}>{row.verdict.result.replace('_', ' ')}</Chip>
+                      {/(transform checked|quarantined|;)/.test(row.verdict.actual) && (
+                        <span className="mt-1 block text-xs text-muted">{row.verdict.actual}</span>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -241,7 +248,7 @@ export function TripPanel({ config, onChanged }: { config: AppConfig; onChanged:
 }
 
 function burstTone({ summary }: BurstResponse): Tone {
-  if (summary.other > 0) return 'red';
+  if (summary.other > 0 || summary.skipped > 0) return 'red';
   return summary.rateLimited > 0 ? 'amber' : 'green';
 }
 
@@ -255,11 +262,12 @@ export function BurstPanel({ config, onChanged }: { config: AppConfig; onChanged
   const summary = run.data?.summary;
   const stats: [string, string | number][] = summary
     ? [
-        ['Sent', `${summary.total} in ${summary.elapsedMs} ms`],
+        ['Sent', `${summary.attempted} of ${summary.requested} in ${summary.elapsedMs} ms`],
         ['Accepted (202)', summary.accepted],
         ['Rate limited (429)', summary.rateLimited],
         ['Other', summary.other],
-        ['Latency min / median / max', `${summary.minMs} / ${summary.medianMs} / ${summary.maxMs} ms`],
+        ['Skipped (batch stopped)', summary.skipped],
+        ['Latency min / median / max (sent only)', `${summary.minMs} / ${summary.medianMs} / ${summary.maxMs} ms`],
       ]
     : [];
   return (
@@ -286,10 +294,16 @@ export function BurstPanel({ config, onChanged }: { config: AppConfig; onChanged
         <div className="mt-4 rounded-lg border border-mist bg-white p-4">
           <div className="flex items-center gap-2">
             <Chip tone={burstTone(run.data)}>
-              {summary.other > 0 ? 'Some requests failed' : summary.rateLimited > 0 ? 'Rate limited' : 'All accepted'}
+              {summary.skipped > 0
+                ? 'Stopped early'
+                : summary.other > 0
+                  ? 'Some requests failed'
+                  : summary.rateLimited > 0
+                    ? 'Rate limited'
+                    : 'All accepted'}
             </Chip>
           </div>
-          <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-5">
+          <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-3 lg:grid-cols-6">
             {stats.map(([term, value]) => (
               <div key={term}>
                 <dt className="text-muted">{term}</dt>
@@ -298,6 +312,7 @@ export function BurstPanel({ config, onChanged }: { config: AppConfig; onChanged
             ))}
           </dl>
           {run.data.otherDetail && <p className="mt-3 text-sm text-excursion">First other answer: {run.data.otherDetail}</p>}
+          {run.data.skippedDetail && <p className="mt-1 text-sm text-muted">Skipped: {run.data.skippedDetail.replace(/^not sent: /, '')}.</p>}
         </div>
       )}
     </Section>

@@ -76,6 +76,11 @@ describe('parseTripInput', () => {
     ['tripBaseTemperatureC', 'cold', 'Base temperature'],
     ['tripSeed', '-1', 'Seed'],
     ['tripDeviceId', ' ', 'Device IMEI'],
+    ['tripDeviceId', 'wrong', 'Device IMEI'],
+    ['tripDeviceId', '86447504051234', 'Device IMEI'],
+    ['tripDeviceName', '  ', 'Device name'],
+    ['tripDeviceName', 'A\u0000B', 'Device name'],
+    ['tripDeviceName', 'x'.repeat(256), 'Device name'],
   ])('rejects %s=%j', (field, value, label) => {
     const parsed = parseTripInput({ ...TRIP_DEFAULTS, [field]: value }, NOW);
     expect(parsed.ok).toBe(false);

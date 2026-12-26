@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { InspectResult, JobStatus } from '../src/inspect.js';
 import {
+  BATCH_LIMIT_MS,
+  batchGuard,
   countOutcomes,
   itemOutcome,
+  limitConcurrency,
   median,
+  notSent,
   sendAndFollow,
   sendConcurrently,
   summarizeBurst,
@@ -42,8 +46,8 @@ describe('sendAndFollow', () => {
     const items = await sendAndFollow(['a', 'b', 'c'], deps);
     expect(sent).toEqual(['a', 'b', 'c']);
     expect(deps.getJob).toHaveBeenCalledTimes(2);
-    expect(deps.getJob).toHaveBeenCalledWith(jobId(1));
-    expect(deps.getJob).toHaveBeenCalledWith(jobId(2));
+    expect(deps.getJob).toHaveBeenCalledWith(jobId(1), expect.any(AbortSignal));
+    expect(deps.getJob).toHaveBeenCalledWith(jobId(2), expect.any(AbortSignal));
     expect(items.map(itemOutcome)).toEqual(['stored', 'rejected', 'stored']);
     expect(items[1]!.job).toBeUndefined();
   });
@@ -111,7 +115,9 @@ describe('burst', () => {
       { outcome: 'failed', detail: 'timeout after 5000 ms', durationMs: 5001 },
     ];
     expect(summarizeBurst(results, 5100)).toEqual({
-      total: 5,
+      requested: 5,
+      attempted: 5,
+      skipped: 0,
       accepted: 2,
       rateLimited: 1,
       other: 2,
@@ -120,7 +126,7 @@ describe('burst', () => {
       maxMs: 5001,
       elapsedMs: 5100,
     });
-    expect(summarizeBurst([], 0)).toMatchObject({ total: 0, minMs: 0, medianMs: 0, maxMs: 0 });
+    expect(summarizeBurst([], 0)).toMatchObject({ requested: 0, minMs: 0, medianMs: 0, maxMs: 0 });
   });
 
   it('sends every body with limited concurrency and keeps the order of results', async () => {
@@ -138,5 +144,127 @@ describe('burst', () => {
     expect(send).toHaveBeenCalledTimes(25);
     expect(peak).toBe(4);
     expect(results.map((result) => result.jobId)).toEqual(bodies);
+  });
+});
+
+describe('batch limits', () => {
+  const failed: SendResult = { outcome: 'failed', detail: 'timeout after 60000 ms', durationMs: 60_000 };
+  const accepted: SendResult = { outcome: 'accepted', status: 202, detail: 'job', durationMs: 5 };
+
+  it('stops a sequential run after two connection failures in a row and reports the rest as not sent', async () => {
+    const send = vi.fn(async () => failed);
+    const items = await sendAndFollow(['a', 'b', 'c', 'd'], {
+      send,
+      getJob: vi.fn(),
+      sleep: async () => {},
+      now: () => 0,
+    });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(items.map((item) => item.send.detail)).toEqual([
+      'timeout after 60000 ms',
+      'timeout after 60000 ms',
+      'not sent: stopped after 2 failures in a row (timeouts, network errors or 5xx)',
+      'not sent: stopped after 2 failures in a row (timeouts, network errors or 5xx)',
+    ]);
+  });
+
+  it('resets the failure count after a success', () => {
+    const guard = batchGuard(() => 0);
+    guard.record(failed);
+    guard.record(accepted);
+    guard.record(failed);
+    expect(guard.stopReason()).toBeNull();
+  });
+
+  it('stops at the batch time limit', () => {
+    let clock = 0;
+    const guard = batchGuard(() => clock);
+    clock = BATCH_LIMIT_MS;
+    expect(guard.stopReason()).toBe('stopped at the 120 s batch limit');
+  });
+
+  it('stops a concurrent burst the same way', async () => {
+    const send = vi.fn(async () => failed);
+    const results = await sendConcurrently(['a', 'b', 'c', 'd', 'e'], send, 1, () => 0);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(results.slice(2).every((result) => result.detail?.startsWith('not sent'))).toBe(true);
+  });
+});
+
+describe('batch deadline in flight', () => {
+  it('counts 5xx answers as failures', async () => {
+    const unavailable: SendResult = { outcome: 'rejected', status: 503, detail: 'service_unavailable', durationMs: 59_000 };
+    const send = vi.fn(async () => unavailable);
+    const items = await sendAndFollow(['a', 'b', 'c'], { send, getJob: vi.fn(), sleep: async () => {}, now: () => 0 });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(items[2]!.send.detail).toMatch(/^not sent: stopped after 2 failures/);
+  });
+
+  it('hands every request the batch signal, which aborts at the limit', async () => {
+    const guard = batchGuard(() => 0, 30);
+    expect(guard.signal.aborted).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(guard.signal.aborted).toBe(true);
+    expect(guard.stopReason()).toBe('stopped at the 0.03 s batch limit');
+    const send = vi.fn(async (_body: string, _stop?: AbortSignal) => ({ outcome: 'accepted' as const, status: 202, durationMs: 1 }));
+    await sendConcurrently(['a'], send, 1, () => 0);
+    expect(send.mock.calls[0]![1]).toBeInstanceOf(AbortSignal);
+  });
+});
+
+describe('burst summary with skipped requests', () => {
+  it('counts skipped requests apart and leaves them out of the latency', () => {
+    const results: SendResult[] = [
+      { outcome: 'failed', detail: 'timeout after 250 ms', durationMs: 250 },
+      notSent('stopped after 2 failures in a row (timeouts, network errors or 5xx)'),
+      notSent('stopped after 2 failures in a row (timeouts, network errors or 5xx)'),
+    ];
+    expect(summarizeBurst(results, 300)).toMatchObject({
+      requested: 3,
+      attempted: 1,
+      skipped: 2,
+      other: 1,
+      minMs: 250,
+      medianMs: 250,
+      maxMs: 250,
+    });
+  });
+});
+
+describe('limitConcurrency', () => {
+  it('keeps at most the limit running at once', async () => {
+    let running = 0;
+    let peak = 0;
+    const work = limitConcurrency(async () => {
+      running += 1;
+      peak = Math.max(peak, running);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      running -= 1;
+    }, 2);
+    await Promise.all(Array.from({ length: 7 }, () => work()));
+    expect(peak).toBe(2);
+  });
+});
+
+describe('follow window', () => {
+  it('cancels a status request still waiting when the window closes, keeping the last answer', async () => {
+    let calls = 0;
+    const getJob = vi.fn(async (jobId: string, stop?: AbortSignal) => {
+      calls += 1;
+      if (calls === 1) return { ok: true as const, data: { job_id: jobId, state: 'waiting' as const, outcome: null } };
+      return new Promise<{ ok: false; detail: string }>((resolve) =>
+        stop!.addEventListener('abort', () => resolve({ ok: false, detail: String(stop!.reason) })),
+      );
+    });
+    const started = Date.now();
+    const [item] = await sendAndFollow(['a'], {
+      send: async () => ({ outcome: 'accepted', status: 202, jobId: `tive-${'a'.repeat(64)}`, durationMs: 1 }),
+      getJob,
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      now: Date.now,
+    });
+    expect(Date.now() - started).toBeLessThan(3600);
+    expect(item!.job).toMatchObject({ ok: true, data: { state: 'waiting' } });
+    expect(itemOutcome(item!)).toBe('queued');
   });
 });

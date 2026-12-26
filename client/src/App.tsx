@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { AppConfig } from '../../src/api-types';
 import { api, message } from './api';
+import { ApiStatus } from './ApiStatus';
+import { PipelinePanel } from './Pipeline';
 import { QuarantinePanel, ReadingsPanel } from './Inspect';
 import { BurstPanel, SamplesPanel, TripPanel } from './RunPanels';
 import { SendPanel } from './SendPanel';
 
 const SECTIONS = [
+  { id: 'pipeline', label: 'Pipeline health' },
   { id: 'send', label: 'Send one reading' },
   { id: 'samples', label: 'All samples' },
   { id: 'trip', label: 'Trip' },
@@ -43,6 +46,9 @@ export function App() {
               Sends Tive webhook payloads to <code className="text-ink">{config.target}</code> and follows each one into
               the stored PAXAFE documents.
             </p>
+            <div className="mt-2">
+              <ApiStatus onReady={refresh} />
+            </div>
           </div>
           <nav className="flex flex-wrap gap-x-5 gap-y-1 text-sm" aria-label="Documentation">
             {links.map(({ label, href }) => (
@@ -66,6 +72,7 @@ export function App() {
           </ul>
         </nav>
         <main className="min-w-0 space-y-10 pt-2">
+          <PipelinePanel refreshKey={refreshKey} />
           <SendPanel config={config} onStored={refresh} />
           <SamplesPanel config={config} onChanged={refresh} />
           <TripPanel config={config} onChanged={refresh} />

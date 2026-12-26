@@ -198,3 +198,14 @@ describe('sendPayload', () => {
     expect(requests[0]!.url).toBe(path);
   });
 });
+
+describe('sendPayload with a batch stop signal', () => {
+  it('cancels a request still in flight when the batch reaches its limit', async () => {
+    const url = await serve(() => {});
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 50);
+    const result = await sendPayload(payload, config(url, 5000), stop.signal);
+    expect(result).toMatchObject({ outcome: 'failed', detail: 'not finished: stopped at the batch limit' });
+    expect(result.durationMs).toBeLessThan(1000);
+  });
+});

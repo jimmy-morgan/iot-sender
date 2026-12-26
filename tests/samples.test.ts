@@ -47,11 +47,12 @@ describe('judgeSample', () => {
     ['rejected', rejected(400), undefined, 'rejected 400', false],
     ['rate limited', { outcome: 'rate_limited', status: 429, durationMs: 1 }, undefined, 'rate limited', false],
   ])('expected stored, %s', (_name, send, result, actual, pass) => {
-    expect(judgeSample(stored, { send, job: result })).toEqual({ actual, pass });
+    expect(judgeSample(stored, { send, job: result })).toEqual({ actual, pass, result: pass ? 'pass' : 'fail' });
   });
 
   it.each<[string, SendResult, InspectResult<JobStatus> | undefined, boolean]>([
-    ['rejected 400', rejected(400), undefined, true],
+    ['rejected 400 and quarantined', { ...rejected(400), quarantined: true }, undefined, true],
+    ['rejected 400 without saying whether it quarantined', rejected(400), undefined, false],
     ['rejected 401', rejected(401), undefined, false],
     ['stored', accepted, job('completed', 'stored'), false],
     ['network failure', { outcome: 'failed', detail: 'timeout', durationMs: 1 }, undefined, false],
@@ -62,6 +63,7 @@ describe('judgeSample', () => {
   it('fails a sample without an expectation', () => {
     expect(judgeSample(undefined, { send: accepted, job: job('completed', 'stored') })).toEqual({
       actual: 'stored',
+      result: 'fail',
       pass: false,
     });
   });

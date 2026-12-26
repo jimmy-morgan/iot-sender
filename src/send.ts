@@ -7,6 +7,8 @@ export interface SendResult {
   status?: number;
   jobId?: string;
   detail?: string;
+  /** On a 400 from the webhook: whether the API says it kept the body in its quarantine. */
+  quarantined?: boolean;
   durationMs: number;
 }
 
@@ -20,17 +22,22 @@ export function webhookUrl(base: string): URL {
 }
 
 // Reading the body can still time out or lose the connection; only a complete non-JSON body falls back.
-export async function readError(response: Response): Promise<string> {
+async function readErrorBody(response: Response): Promise<{ detail: string; quarantined?: boolean }> {
   const text = await response.text();
   let body: unknown;
   try {
     body = JSON.parse(text);
   } catch {
-    return response.statusText;
+    return { detail: response.statusText };
   }
-  const { error, message } = (body ?? {}) as { error?: unknown; message?: unknown };
-  if (typeof error !== 'string') return response.statusText;
-  return typeof message === 'string' ? `${error}: ${message}` : error;
+  const { error, message, quarantined } = (body ?? {}) as { error?: unknown; message?: unknown; quarantined?: unknown };
+  const kept = typeof quarantined === 'boolean' ? { quarantined } : {};
+  if (typeof error !== 'string') return { detail: response.statusText, ...kept };
+  return { detail: typeof message === 'string' ? `${error}: ${message}` : error, ...kept };
+}
+
+export async function readError(response: Response): Promise<string> {
+  return (await readErrorBody(response)).detail;
 }
 
 export function failureDetail(err: unknown, timeoutMs: number): string {
@@ -45,7 +52,10 @@ export async function retryAfter(response: Response): Promise<string> {
 }
 
 /** Posts the JSON text exactly as given (or no body) and classifies the outcome; never throws. */
-export async function postJson(url: URL, body: string | undefined, config: Config): Promise<SendResult> {
+export const BATCH_STOPPED = 'not finished: stopped at the batch limit';
+
+/** `stop` cancels the request early (a batch past its deadline); the per-request timeout applies either way. */
+export async function postJson(url: URL, body: string | undefined, config: Config, stop?: AbortSignal): Promise<SendResult> {
   const started = performance.now();
   const elapsed = () => Math.round(performance.now() - started);
   const headers: Record<string, string> = { 'x-api-key': config.API_KEY };
@@ -58,7 +68,9 @@ export async function postJson(url: URL, body: string | undefined, config: Confi
       body,
       // fetch would replay x-api-key to whatever origin a redirect names.
       redirect: 'error',
-      signal: AbortSignal.timeout(config.REQUEST_TIMEOUT_MS),
+      signal: stop
+        ? AbortSignal.any([AbortSignal.timeout(config.REQUEST_TIMEOUT_MS), stop])
+        : AbortSignal.timeout(config.REQUEST_TIMEOUT_MS),
     });
     const { status } = response;
     if (status === 202) {
@@ -71,12 +83,13 @@ export async function postJson(url: URL, body: string | undefined, config: Confi
     if (status === 429) {
       return { outcome: 'rate_limited', status, detail: await retryAfter(response), durationMs: elapsed() };
     }
-    return { outcome: 'rejected', status, detail: await readError(response), durationMs: elapsed() };
+    return { outcome: 'rejected', status, ...(await readErrorBody(response)), durationMs: elapsed() };
   } catch (err) {
-    return { outcome: 'failed', detail: failureDetail(err, config.REQUEST_TIMEOUT_MS), durationMs: elapsed() };
+    const detail = stop?.aborted ? BATCH_STOPPED : failureDetail(err, config.REQUEST_TIMEOUT_MS);
+    return { outcome: 'failed', detail, durationMs: elapsed() };
   }
 }
 
-export function sendPayload(body: string, config: Config): Promise<SendResult> {
-  return postJson(webhookUrl(config.API_URL), body, config);
+export function sendPayload(body: string, config: Config, stop?: AbortSignal): Promise<SendResult> {
+  return postJson(webhookUrl(config.API_URL), body, config, stop);
 }

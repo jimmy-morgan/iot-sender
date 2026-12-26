@@ -32,17 +32,49 @@ function Status<T>({ loaded, what, empty }: { loaded: Loaded<T>; what: string; e
   return empty ? <p className="rounded-lg border border-dashed border-mist p-6 text-center text-sm text-muted">{`No ${what.toLowerCase()} yet.`}</p> : null;
 }
 
-const STAGE_TONES: Record<Quarantined['stage'], Tone> = { validation: 'red', transform: 'gray', conflict: 'amber' };
+const STAGE_TONES: Record<Quarantined['stage'], Tone> = {
+  validation: 'red',
+  transform: 'gray',
+  conflict: 'amber',
+  dead_letter: 'red',
+};
+
+/** The body is fetched when the row is first opened: the list leaves bodies out, since one can be up to 1 MB. */
+function QuarantineBody({ uuid }: { uuid: string }) {
+  const [body, setBody] = useState<{ ok: true; value: unknown } | { ok: false; error: string } | null>(null);
+  useEffect(() => {
+    let current = true;
+    api.quarantined(uuid).then(
+      (entry) => current && setBody({ ok: true, value: entry.body }),
+      (err: unknown) => current && setBody({ ok: false, error: message(err) }),
+    );
+    return () => {
+      current = false;
+    };
+  }, [uuid]);
+  if (body === null) return <p className="text-xs text-muted">Loading the stored body…</p>;
+  if (!body.ok) return <Problems problems={[`Couldn't load the stored body: ${body.error}`]} />;
+  return (
+    <pre className="max-h-80 overflow-auto rounded-md border border-mist bg-frost p-3 font-mono text-xs">
+      {JSON.stringify(body.value, null, 2)}
+    </pre>
+  );
+}
 
 function QuarantineRow({ item, onReplay, busy }: { item: Quarantined; onReplay: (uuid: string) => void; busy: boolean }) {
+  const [opened, setOpened] = useState(false);
   return (
-    <details className="group border-b border-mist/70 last:border-b-0">
+    <details
+      className="group border-b border-mist/70 last:border-b-0"
+      onToggle={(event) => event.currentTarget.open && setOpened(true)}
+    >
       <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5 text-sm hover:bg-frost">
         <Chip tone={STAGE_TONES[item.stage]}>{item.stage}</Chip>
         <span className="min-w-0 flex-1 break-words">{item.reason}</span>
         <span className="tabular-nums text-muted">{item.device_imei ?? 'no IMEI'}</span>
         <span className="text-muted">received {item.receive_count}×</span>
         {item.replayed_at && <Chip tone="blue">replayed</Chip>}
+        {item.body_altered && <Chip tone="amber">{item.body_altered}</Chip>}
       </summary>
       <div className="space-y-3 px-3 pb-4">
         <p className="text-xs text-muted">
@@ -51,14 +83,16 @@ function QuarantineRow({ item, onReplay, busy }: { item: Quarantined; onReplay: 
         </p>
         {item.stage === 'conflict' ? (
           <p className="text-xs text-muted">A conflict is kept for review and can't be replayed.</p>
+        ) : item.body_altered ? (
+          <p className="text-xs text-muted">
+            The body was {item.body_altered} to be stored, so it isn't what was sent and can't be replayed.
+          </p>
         ) : (
           <Button variant="secondary" size="sm" disabled={busy} onClick={() => onReplay(item.uuid)}>
             Replay
           </Button>
         )}
-        <pre className="max-h-80 overflow-auto rounded-md border border-mist bg-frost p-3 font-mono text-xs">
-          {JSON.stringify(item.body, null, 2)}
-        </pre>
+        {opened && <QuarantineBody uuid={item.uuid} />}
       </div>
     </details>
   );

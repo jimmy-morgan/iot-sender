@@ -57,6 +57,14 @@ For development with live reload, run `npm run dev` and open http://localhost:51
 
 An invalid or missing variable stops the server with exit code 1 and names the variable.
 
+## Pipeline health
+
+The first section shows the API's own view of the pipeline, from its `GET /api/pipeline`: whether the API is accepting and Valkey, PostgreSQL and the worker are up (the worker by a heartbeat it writes every 5 seconds), the overall status (*Operational*, *Degraded* when readings would queue up instead of being stored, *Down* when the webhook can't accept), how many payloads were received, stored, duplicates, conflicts, rejected and dead-lettered, the queue depth, the failed jobs the queue still keeps (the worker records each in the quarantine, checking every minute), Valkey's memory against its limit, the p95 webhook response time for accepted payloads (from the moment the request arrives) and the p95 time from accepted to stored for new readings, over the last 500 samples. It reloads every 15 seconds and after every send, and says when it last got an answer. When a refresh fails it shows *Unavailable* rather than the last good answer, and counts the API can't read show as `–`, not zero. The counts live in Valkey and say since when they've been counted.
+
+## API status
+
+The header shows whether the webhook would accept a payload right now, from the API's `/ready` (which checks Valkey). Opening the page asks every 5 seconds until it answers, which also starts a sleeping free-tier API waking, and shows *API waking up* meanwhile; it can take about a minute. Once ready it asks again every 30 seconds, so it notices when the API sleeps or restarts. When the API comes back, the quarantine and readings lists load again. Whether readings are actually being processed and stored is shown separately, under [Pipeline health](#pipeline-health).
+
 ## Send one reading
 
 | Field | Tive payload |
@@ -90,9 +98,9 @@ The preset buttons above the form fill it at once, without a page load; you stil
 | Invalid coordinates (`invalid-coordinates`) | latitude 95 | `rejected · 400` |
 | Probe temperature sentinel (`probe-sentinel`) | `ProbeTemperature` 327.67 °C / 621.806 °F | `stored`, probe temperature nulled and flagged `probe_temperature_sentinel` |
 | Numbers sent as strings (`string-numbers`) | `Temperature.Celsius` `"10.5"` and `Fahrenheit` `"50.9"` as JSON strings | `rejected · 400`, quarantined |
-| Conflicting duplicate (`conflicting-duplicate`) | timestamp `1739215646000`, default IMEI, 7.25 °C | `stored` the first time; sent again with another temperature: `conflict` |
+| Conflicting duplicate (`conflicting-duplicate`) | its own IMEI `863257063359999` and timestamp `1739300000000`, 7.25 °C | `stored` the first time; sent again with another temperature: `conflict` |
 
-**Conflicting duplicate**: send it, change the temperature and send again. The same IMEI and timestamp with a different value is a different payload, so it gets a new job ID and the worker answers `conflict`; sending the same values again is a byte-identical resend and shows the duplicate message. Its timestamp is the one in the *Standard Temperature Shipment* sample, so after **Send all samples** even the first send conflicts.
+**Conflicting duplicate**: send it, change the temperature and send again. The same IMEI and timestamp with a different value is a different payload, so it gets a new job ID and the worker answers `conflict`; sending the same values again is a byte-identical resend and shows the duplicate message. It uses an IMEI and timestamp no sample uses, so it never changes the outcome of **Send all samples**, whichever you run first.
 
 ### Resend last payload
 
@@ -135,7 +143,7 @@ Each row shows the sample, its description, what the API should do, the HTTP ans
 | Vaccine Shipment Checkpoint | `stored`; probe 327.67 is a sentinel → `probe_temperature` null, flag `probe_temperature_sentinel` |
 | Device Name Only | `rejected 400` (no `DeviceId`), quarantined |
 | Biologics Replenishment Shipment | `rejected 400` (seconds epoch), quarantined |
-| Cellular Location Only | `stored`; probe -32768 sentinel flagged |
+| Cellular Location Only | `stored`; probe -32768 is a sentinel → `probe_temperature` null, flag `probe_temperature_sentinel` |
 | Standard Temperature Shipment Update | `rejected 400` (numbers sent as strings), quarantined |
 | Device A571992 Follow-up Reading | `rejected 400` (longitude -200), quarantined |
 | Clinical Supply Shipment | `stored` |
@@ -143,11 +151,15 @@ Each row shows the sample, its description, what the API should do, the HTTP ans
 | Vaccine Shipment Southbound | `stored` |
 | Entity and Device Name | `rejected 400` (no `DeviceId`), quarantined |
 
-A `stored` sample passes when the job outcome is `stored`, or `duplicate` (shown as *already stored*) on a re-run; a `rejected 400` sample passes on exactly a 400. Anything else (`conflict`, `429`, a failed or unfinished job) fails and shows what happened.
+A `stored` sample passes when the job outcome is `stored`, or `duplicate` (shown as *already stored*) on a re-run. For the two sentinel samples the run also fetches the stored reading and checks the transform itself: `probe_temperature` must be null and `probe_temperature_sentinel` present (shown as *transform checked*), so a pass means the mapping is right, not only that something was stored. A `rejected 400` sample passes on exactly a 400 whose answer says the body was quarantined. Anything else (`conflict`, `429`, a failed or unfinished job, a missing flag, a body not quarantined) fails and shows what happened. When the evidence an expectation needs can't be had (the stored reading can't be fetched, or the API's answer doesn't say whether it quarantined the body), the sample is *not verified*: neither a pass nor a fail, counted separately.
+
+### Batch limits
+
+The request timeout is long (60 s on Render) so a send can wait out a sleeping API, which means it can't bound a batch on its own. **Send all samples**, **Simulate a trip** and **Burst** stop sending after 2 failures in a row (timeouts, network errors or 5xx answers) or 120 s, whichever comes first. The 120 s limit also cancels requests still in flight (`not finished: stopped at the batch limit`), including the job-status polls and the lookups after the sends. The 3 s follow window after the last send cancels status requests still waiting on an answer too, and keeps each job's last known state (the stored readings a sample run checks, the shipment after a trip), so a batch can't run past it. Jobs are polled at most 4 at a time, starting at 300 ms and backing off to 1.5 s, so following a trip stays a trickle of reads; the API also gives reads their own rate-limit bucket, so polling can't spend the webhook's quota. The rest show as `failed` with `not sent: stopped after …`, and the results keep everything that did go out.
 
 ## Simulate a trip
 
-The trip form generates N full Tive payloads (every field the single-reading form sends) for one device on one shipment (`TRIP-<seed>`), and sends them one after another:
+The trip form generates N full Tive payloads (every field the single-reading form sends) for one device on one shipment (`TRIP-<seed>`), and sends them one after another. Unlike the single-reading form, which lets anything through to exercise validation, a trip is meant to be valid data, so it refuses an IMEI that isn't 15 digits or a device name that is empty, over 255 characters or holds NUL:
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -166,13 +178,13 @@ Jobs are followed as for **Send all samples**. The results show counts (stored, 
 
 ## Burst
 
-**Send burst** sends 1–200 (default 50) distinct generated readings for device `356938035643809`, ten requests in flight at a time, to show the API's rate limiting and queueing. Jobs are not followed. The summary shows how many answers were 202, 429 and anything else, the first other answer, the min / median / max request latency and the total time.
+**Send burst** sends 1–200 (default 50) distinct generated readings for device `356938035643809`, ten requests in flight at a time, to show the API's rate limiting and queueing. Jobs are not followed. The summary shows how many requests were sent out of those asked for, how many answers were 202, 429 and anything else, how many were skipped because the batch stopped (with the reason), the first other answer, the min / median / max latency of the requests actually sent, and the total time.
 
 ## Quarantine
 
-The **Quarantine** section lists the latest 10 entries from `GET /api/quarantine`: stage (`validation`, `transform` or `conflict`), reason, IMEI, how many times the payload was received, when it was last received, and when it was replayed. Each opens to the stored body.
+The **Quarantine** section lists the latest 10 entries from `GET /api/quarantine`: stage (`validation`, `transform`, `conflict` or `dead_letter`), reason, IMEI, how many times the payload was received, when it was last received, and when it was replayed. Each opens to the stored body, fetched from `GET /api/quarantine/:uuid` when the row is first opened, since the list leaves bodies out.
 
-**Replay** asks this server to call `POST /api/quarantine/:uuid/replay` with the key; the page then follows the replay's job live, like a single send, and shows the PAXAFE tabs when it's stored. A payload that is still invalid shows `rejected · 400` with the validation message; `404 not_found` and `409 not_replayable` are shown the same way. Conflicts are kept for review and have no Replay button.
+**Replay** asks this server to call `POST /api/quarantine/:uuid/replay` with the key; the page then follows the replay's job live, like a single send, and shows the PAXAFE tabs when it's stored. A payload that is still invalid shows `rejected · 400` with the validation message; `404 not_found` and `409 not_replayable` are shown the same way. Conflicts are kept for review and have no Replay button, and neither has a body the API had to change to store it (marked *sanitized* or *truncated*): replaying it would store data that was never sent.
 
 ## Latest stored readings
 
@@ -219,6 +231,8 @@ browser (React)  ──fetch──▶  iot-sender (Fastify)  ──x-api-key─�
 | Route | Does |
 |---|---|
 | `GET /api/config` | form defaults, presets, trip defaults, limits and links |
+| `GET /api/pipeline` | relays the API's pipeline health |
+| `GET /api/status` | whether the API answers `/ready` within 5 s; asking also wakes a sleeping free-tier API |
 | `POST /api/send` | builds a payload from `{ values, preset }`, posts it, answers `{ result, body }` without waiting for the job |
 | `POST /api/resend` | posts `{ body }` byte for byte |
 | `GET /api/jobs/:job_id`, `GET /api/readings`, `GET /api/readings/:uuid`, `GET /api/quarantine` | relays the API's answer; an API failure becomes 502 with its reason |
@@ -250,7 +264,7 @@ The API repo's Render Blueprint (`render.yaml` in `iot-api`) deploys this app as
 | `API_URL` | the API service's public URL |
 | `API_KEY` | set by the Blueprint from the API's `TIVE_API_KEY` |
 | `SENDER_PASSWORD` | generated by the Blueprint; read it from the service's environment tab |
-| `REQUEST_TIMEOUT_MS` | `10000` (free instances can be slow to wake) |
+| `REQUEST_TIMEOUT_MS` | `60000`, so a send that reaches a sleeping API waits for it to wake instead of timing out |
 | `HOST`, `PORT` | leave unset: the image sets `HOST=0.0.0.0`, and Render injects `PORT` |
 
 Render checks `GET /health`.

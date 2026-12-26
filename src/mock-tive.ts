@@ -71,8 +71,9 @@ export const FORM_DEFAULTS: Readonly<FormInput> = Object.freeze({
   longitude: '-73.879285',
 });
 
-/** The timestamp of the "Standard Temperature Shipment" sample, so after Send all samples the first send already conflicts. */
-export const CONFLICT_TIMESTAMP_MS = 1_739_215_646_000;
+// A device and time no sample uses, so the demo and Send all samples never change each other's outcomes.
+export const CONFLICT_DEVICE_ID = '863257063359999';
+export const CONFLICT_TIMESTAMP_MS = 1_739_300_000_000;
 
 export const PRESETS: Readonly<Record<string, Preset>> = Object.freeze({
   'valid-cold-chain': { label: 'Valid cold chain', expects: 'stored', values: FORM_DEFAULTS },
@@ -114,9 +115,14 @@ export const PRESETS: Readonly<Record<string, Preset>> = Object.freeze({
   'conflicting-duplicate': {
     label: 'Conflicting duplicate',
     expects: 'stored the first time; sent again with another value: conflict',
-    values: { ...FORM_DEFAULTS, temperatureC: '7.25', timestampMs: String(CONFLICT_TIMESTAMP_MS) },
+    values: {
+      ...FORM_DEFAULTS,
+      deviceId: CONFLICT_DEVICE_ID,
+      temperatureC: '7.25',
+      timestampMs: String(CONFLICT_TIMESTAMP_MS),
+    },
     note:
-      'Send it, then change the temperature and send it twice more: a different temperature for the same IMEI and timestamp shows the conflict outcome, the same one shows the duplicate. Its timestamp is the one in the Standard Temperature Shipment sample, so after Send all samples the first send already conflicts.',
+      'Send it, then change the temperature and send it twice more: a different temperature for the same IMEI and timestamp shows the conflict outcome, the same one shows the duplicate. It uses its own IMEI and timestamp, so it never affects Send all samples.',
   },
 });
 

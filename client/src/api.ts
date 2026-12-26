@@ -1,8 +1,10 @@
 import type {
+  ApiStatus,
   AppConfig,
   BurstResponse,
   FormInput,
   JobStatus,
+  PipelineHealth,
   Quarantined,
   Reading,
   SampleRow,
@@ -41,6 +43,8 @@ async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown, 
 
 export const api = {
   config: () => request<AppConfig>('GET', '/api/config'),
+  status: () => request<ApiStatus>('GET', '/api/status'),
+  pipeline: () => request<PipelineHealth>('GET', '/api/pipeline'),
   send: (values: FormInput, preset: string) => request<SendResponse>('POST', '/api/send', { values, preset }),
   resend: (body: string) => request<SendResponse>('POST', '/api/resend', { body }),
   job: (jobId: string, signal?: AbortSignal) =>
@@ -49,6 +53,7 @@ export const api = {
     request<Reading>('GET', `/api/readings/${encodeURIComponent(uuid)}`, undefined, signal),
   readings: () => request<{ readings: Reading[] }>('GET', '/api/readings'),
   quarantine: () => request<{ quarantined: Quarantined[] }>('GET', '/api/quarantine'),
+  quarantined: (uuid: string) => request<Quarantined>('GET', `/api/quarantine/${encodeURIComponent(uuid)}`),
   replay: (uuid: string) => request<{ result: SendResult }>('POST', `/api/quarantine/${encodeURIComponent(uuid)}/replay`, {}),
   samples: () => request<{ rows: SampleRow[] }>('POST', '/api/samples', {}),
   trip: (values: TripInput) => request<TripResponse>('POST', '/api/trip', values),

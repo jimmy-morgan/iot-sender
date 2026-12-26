@@ -73,8 +73,14 @@ export function parseTripInput(input: TripInput, now: number): TripParse {
     }
     return value;
   };
+  // Unlike the single-payload form, which lets anything through to exercise validation, a trip is meant to be
+  // valid data, so a device the API would reject is caught here rather than in every generated reading.
   const deviceId = input.tripDeviceId.trim();
-  if (deviceId === '') errors.push('Device IMEI is required');
+  if (!/^\d{15}$/.test(deviceId)) errors.push('Device IMEI must be 15 digits');
+  const deviceName = input.tripDeviceName.trim();
+  if (deviceName === '' || deviceName.length > 255 || !deviceName.isWellFormed() || deviceName.includes('\0')) {
+    errors.push('Device name must be 1 to 255 characters, without NUL');
+  }
   const readings = number('tripReadings', 'Readings', 1, MAX_TRIP_READINGS, true);
   const intervalMinutes = number('tripIntervalMinutes', 'Interval', 1, MAX_INTERVAL_MINUTES);
   const start = {
@@ -92,7 +98,7 @@ export function parseTripInput(input: TripInput, now: number): TripParse {
     ok: true,
     options: {
       deviceId,
-      deviceName: input.tripDeviceName.trim(),
+      deviceName,
       readings,
       intervalMinutes,
       start,

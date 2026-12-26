@@ -1,12 +1,12 @@
 // The JSON the server's /api routes answer with, shared with the React client through type-only imports.
-import type { InspectResult, JobStatus, Quarantined, Reading } from './inspect.js';
+import type { InspectResult, JobStatus, PipelineHealth, Quarantined, Reading } from './inspect.js';
 import type { FormInput } from './mock-tive.js';
 import type { BurstSummary, ItemOutcome, RunCounts } from './runs.js';
 import type { SampleVerdict } from './samples.js';
 import type { SendResult } from './send.js';
 import type { TripInput } from './trip.js';
 
-export type { FormInput, ItemOutcome, JobStatus, Quarantined, Reading, SendResult, TripInput };
+export type { FormInput, ItemOutcome, JobStatus, PipelineHealth, Quarantined, Reading, SendResult, TripInput };
 
 export interface PresetInfo {
   name: string;
@@ -15,6 +15,8 @@ export interface PresetInfo {
   note: string | null;
   values: FormInput;
 }
+
+export type { ApiStatus } from './api-status.js';
 
 export interface AppConfig {
   target: string;
@@ -73,4 +75,5 @@ export interface TripResponse {
 export interface BurstResponse {
   summary: BurstSummary;
   otherDetail: string | null;
+  skippedDetail: string | null;
 }
