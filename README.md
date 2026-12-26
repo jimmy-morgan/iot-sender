@@ -65,7 +65,7 @@ The first section shows the API's own view of the pipeline, from its `GET /api/p
 
 ## API status
 
-The header shows whether the webhook would accept a payload right now, from the API's `/ready` (which checks Valkey). Opening the page asks every 5 seconds until it answers, which also starts a sleeping free-tier API waking, and shows *API waking up* meanwhile; it can take about a minute. It stops asking once the API is ready, or after 2 minutes (*API not answering*). It starts asking again when a later request finds the API gone (a network error, a 502–504, or a 503 from the webhook), and **Refresh** does the same after it gave up. When the API comes back, the quarantine and readings lists load again. Whether readings are actually being processed and stored is shown separately, under [Pipeline health](#pipeline-health).
+The header shows whether the webhook would accept a payload right now, from the API's `/ready` (which checks Valkey). Opening the page asks every 5 seconds until it answers, which also starts a sleeping free-tier API waking, and shows *API waking up* meanwhile; it can take about a minute. It stops asking once the API is ready, or after 2 minutes (*API not answering*). It starts asking again, at most once every 5 seconds, when a later request finds the API gone (a network error, a 503 or 504, or a send that failed or got a 503), and **Refresh** does the same after it gave up. The lists reload when it comes back only if a check had actually found it not ready. When the API comes back, the quarantine and readings lists load again. Whether readings are actually being processed and stored is shown separately, under [Pipeline health](#pipeline-health).
 
 ## Send one reading
 

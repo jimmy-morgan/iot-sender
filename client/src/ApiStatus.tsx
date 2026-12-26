@@ -10,8 +10,9 @@ type Phase = 'checking' | 'ready' | 'waking' | 'down';
 /**
  * Whether the webhook would accept a payload now (the API's /ready, which checks Valkey). Asking also starts a
  * sleeping free-tier API waking, so it asks every 5 s until ready, for at most 2 minutes, then stops. A later
- * request that finds the API gone (a network error, 502–504, or a 503 from the webhook) starts it asking again,
- * and so does `recheckKey` changing after it gave up.
+ * request that finds the API gone (a network error, a 503 or 504, or a send that failed) starts it asking again,
+ * at most once per 5 s, and so does `recheckKey` changing after it gave up. `onReady` runs only when a check had
+ * actually found the API not ready, so a recheck that finds it fine reloads nothing and can't feed a loop.
  * Whether stored readings are being written is the pipeline health panel's job.
  */
 export function ApiStatus({ onReady, recheckKey }: { onReady: () => void; recheckKey: number }) {
@@ -23,21 +24,24 @@ export function ApiStatus({ onReady, recheckKey }: { onReady: () => void; rechec
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let wakingSince: number | null = null;
+    let lastCheckAt = 0;
+    let sawNotReady = false;
     const update = (next: Phase) => {
-      const previous = phaseRef.current;
       phaseRef.current = next;
       setPhase(next);
-      return previous;
     };
     const check = async () => {
+      lastCheckAt = Date.now();
       const status = await api.status().catch(() => ({ ready: false }));
       if (stopped) return;
       if (status.ready) {
         wakingSince = null;
-        const previous = update('ready');
-        if (previous === 'waking' || previous === 'down') onReady();
+        update('ready');
+        if (sawNotReady) onReady();
+        sawNotReady = false;
         return;
       }
+      sawNotReady = true;
       wakingSince ??= Date.now();
       if (Date.now() - wakingSince > GIVE_UP_MS) {
         update('down');
@@ -48,6 +52,7 @@ export function ApiStatus({ onReady, recheckKey }: { onReady: () => void; rechec
     };
     restart.current = () => {
       if (stopped || phaseRef.current === 'waking' || phaseRef.current === 'checking') return;
+      if (Date.now() - lastCheckAt < WAKING_RECHECK_MS) return;
       clearTimeout(timer);
       wakingSince = null;
       update('waking');

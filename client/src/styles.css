@@ -22,6 +22,11 @@
 }
 
 @layer base {
+  /* Replaced by the header's measured height once the page renders. */
+  :root {
+    --header-height: 9rem;
+  }
+
   body {
     @apply bg-frost font-sans text-ink antialiased;
   }

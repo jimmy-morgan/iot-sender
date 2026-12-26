@@ -27,7 +27,10 @@ export class ApiError extends Error {
 
 const UNAVAILABLE_EVENT = 'api-unavailable';
 
-/** Network errors and 502–504 mean the API (or the sender in front of it) isn't answering; the status chip rechecks. */
+/**
+ * Network errors, 503 and 504 mean the API (or the sender in front of it) isn't answering; the status chip rechecks.
+ * A 502 is left out: the sender answers 502 for any API error, a broken database included, while /ready is fine.
+ */
 export function reportUnavailable(): void {
   window.dispatchEvent(new Event(UNAVAILABLE_EVENT));
 }
@@ -42,7 +45,7 @@ export function noteSendResult(result: SendResult): void {
   if (result.outcome === 'failed' || result.status === 503) reportUnavailable();
 }
 
-const GATEWAY_STATUSES = new Set([502, 503, 504]);
+const GATEWAY_STATUSES = new Set([503, 504]);
 
 // Same-origin requests carry the Basic credentials the browser already holds, and the API key stays on the server.
 async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown, signal?: AbortSignal): Promise<T> {

@@ -56,7 +56,7 @@ export function Section({
   children: ReactNode;
 }) {
   return (
-    <section id={id} className="scroll-mt-28 border-t border-mist pt-8 first:border-t-0 first:pt-6">
+    <section id={id} className="scroll-mt-[calc(var(--header-height)+1rem)] border-t border-mist pt-8 first:border-t-0 first:pt-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold tracking-tight">{title}</h2>

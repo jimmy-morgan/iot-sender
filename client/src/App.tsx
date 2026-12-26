@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AppConfig } from '../../src/api-types';
 import { api, message } from './api';
 import { ApiStatus } from './ApiStatus';
@@ -31,6 +31,18 @@ export function App() {
     api.config().then(setConfig, (err: unknown) => setError(message(err)));
   }, []);
 
+  // The sticky header's height changes as it wraps, so the section nav and anchor jumps read it from a variable.
+  const header = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const element = header.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => {
+      document.documentElement.style.setProperty('--header-height', `${element.offsetHeight}px`);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [config]);
+
   if (error) return <p className="p-8 text-sm text-excursion">Couldn't load the sender: {error}. Reload to try again.</p>;
   if (!config) return <p className="p-8 text-sm text-muted">Loading…</p>;
 
@@ -41,7 +53,7 @@ export function App() {
   ];
   return (
     <div className="min-h-screen">
-      <header className="sticky top-0 z-20 border-b border-mist bg-white/95 backdrop-blur">
+      <header ref={header} className="sticky top-0 z-20 border-b border-mist bg-white/95 backdrop-blur">
         <div className="mx-auto flex max-w-6xl flex-wrap items-end justify-between gap-x-6 gap-y-2 px-6 py-3">
           <div>
             <h1 className="text-xl font-semibold tracking-tight">Mock Tive sender</h1>
@@ -73,7 +85,7 @@ export function App() {
         </div>
       </header>
       <div className="mx-auto max-w-6xl px-6 pb-16 lg:grid lg:grid-cols-[170px_minmax(0,1fr)] lg:gap-10">
-        <nav className="sticky top-24 hidden self-start pt-8 lg:block" aria-label="Sections">
+        <nav className="sticky top-(--header-height) hidden self-start pt-8 lg:block" aria-label="Sections">
           <ul className="space-y-1 border-l border-mist text-sm">
             {SECTIONS.map(({ id, label }) => (
               <li key={id}>
